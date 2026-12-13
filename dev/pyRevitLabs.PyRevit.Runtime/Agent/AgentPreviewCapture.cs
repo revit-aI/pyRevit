@@ -154,6 +154,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 return;
             captured["width"] = w;
             captured["height"] = h;
+            if (captured["image_base64"] != null)
+                captured["image_base64"] = Convert.ToBase64String(File.ReadAllBytes(path));
         }
 
         // Revit's 3D FitToPage export includes unclipped extents of section-box-cut walls,
