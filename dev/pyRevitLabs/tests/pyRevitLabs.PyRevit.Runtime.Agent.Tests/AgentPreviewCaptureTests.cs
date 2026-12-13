@@ -47,22 +47,28 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
         }
 
         [Fact]
-        public void AutoTargetPrioritizesSheetThenViewThenOwnerViewThenThreeDThenDeletes() {
+        public void AutoTargetPrioritizesSheetThenViewThenAddedOwnerThenModel3DThenModifiedOwner() {
             var sheet = new PreviewElementInfo { Id = 1, IsSheet = true };
             var plan = new PreviewElementInfo { Id = 2, IsPrintableView = true };
-            var tagA = new PreviewElementInfo { Id = 3, PrintableOwnerViewId = 20 };
-            var tagB = new PreviewElementInfo { Id = 4, PrintableOwnerViewId = 20 };
-            var tagC = new PreviewElementInfo { Id = 5, PrintableOwnerViewId = 30 };
-            var wall = new PreviewElementInfo { Id = 6, IsModel3D = true };
+            var addedTagA = new PreviewElementInfo { Id = 3, IsAdded = true, PrintableOwnerViewId = 20 };
+            var addedTagB = new PreviewElementInfo { Id = 4, IsAdded = true, PrintableOwnerViewId = 20 };
+            var addedTagC = new PreviewElementInfo { Id = 5, IsAdded = true, PrintableOwnerViewId = 30 };
+            var regenTag = new PreviewElementInfo { Id = 8, IsAdded = false, PrintableOwnerViewId = 40 };
+            var addedWall = new PreviewElementInfo { Id = 6, IsAdded = true, IsModel3D = true };
+            var modifiedWall = new PreviewElementInfo { Id = 9, IsAdded = false, IsModel3D = true };
             var nonVisual = new PreviewElementInfo { Id = 7 };
 
-            Assert.Equal("1", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { wall, plan, sheet }, false, true).ViewSelector);
-            Assert.Equal("2", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { wall, tagA, plan }, false, true).ViewSelector);
-            Assert.Equal("20", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { wall, tagC, tagA, tagB }, false, true).ViewSelector);
+            Assert.Equal("1", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { addedWall, plan, sheet }, false, true).ViewSelector);
+            Assert.Equal("2", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { addedWall, addedTagA, plan }, false, true).ViewSelector);
+            Assert.Equal("20", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { addedWall, addedTagC, addedTagA, addedTagB }, false, true).ViewSelector);
 
-            var threeD = AgentPreviewCaptureOptions.SelectAutoTarget(new[] { nonVisual, wall }, false, true);
-            Assert.Equal(PreviewAutoKind.ThreeD, threeD.Kind);
-            Assert.Equal(new long[] { 6 }, threeD.ElementIds);
+            // Regenerated room tags (modified, not added) must not hijack a newly added 3D wall.
+            var added3D = AgentPreviewCaptureOptions.SelectAutoTarget(new[] { regenTag, modifiedWall, addedWall }, false, true);
+            Assert.Equal(PreviewAutoKind.ThreeD, added3D.Kind);
+            Assert.Equal(new long[] { 6 }, added3D.ElementIds);
+
+            // Modified-only 2D annotations (no 3D model changes) still pick their owner view.
+            Assert.Equal("40", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { nonVisual, regenTag }, false, true).ViewSelector);
 
             var deletedOnly = AgentPreviewCaptureOptions.SelectAutoTarget(new List<PreviewElementInfo>(), hasDeletes: true, activeViewPrintable: true);
             Assert.Equal(PreviewAutoKind.Active, deletedOnly.Kind);

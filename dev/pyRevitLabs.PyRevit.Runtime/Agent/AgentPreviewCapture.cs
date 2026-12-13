@@ -64,22 +64,24 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         }
 
         private static List<PreviewElementInfo> DescribeChanged(Document doc, AgentChangeSet changes) {
+            var addedSet = new HashSet<ElementId>(changes.Added);
             var list = new List<PreviewElementInfo>();
             foreach (var id in changes.Touched) {
                 var element = doc.GetElement(id);
                 if (element == null)
                     continue;
-                list.Add(DescribeElement(doc, element));
+                list.Add(DescribeElement(doc, element, addedSet.Contains(id)));
             }
             return list;
         }
 
-        private static PreviewElementInfo DescribeElement(Document doc, Element element) {
+        private static PreviewElementInfo DescribeElement(Document doc, Element element, bool isAdded) {
             var sheet = element as ViewSheet;
             var view = element as View;
             var ownerView = OwnerViewOf(doc, element);
             return new PreviewElementInfo {
                 Id = AgentIds.ToValue(element.Id),
+                IsAdded = isAdded,
                 IsSheet = sheet != null && !sheet.IsTemplate,
                 IsPrintableView = sheet == null && IsPrintable(view),
                 PrintableOwnerViewId = IsPrintable(ownerView) ? (long?)AgentIds.ToValue(ownerView.Id) : null,
@@ -113,7 +115,10 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 return false;
             if (element.OwnerViewId != null && element.OwnerViewId != ElementId.InvalidElementId)
                 return false;
-            return element.Category != null && element.Category.CategoryType == CategoryType.Model;
+            if (element.Category == null || element.Category.CategoryType != CategoryType.Model)
+                return false;
+            try { return element.get_BoundingBox(null) != null; }
+            catch (Exception) { return false; }
         }
 
         private static JObject Skipped(string reason) => new JObject { ["skipped"] = reason };

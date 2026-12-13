@@ -14,6 +14,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
 
     internal sealed class PreviewElementInfo {
         public long Id { get; set; }
+        public bool IsAdded { get; set; }
         public bool IsSheet { get; set; }
         public bool IsPrintableView { get; set; }
         public long? PrintableOwnerViewId { get; set; }
@@ -102,31 +103,47 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
 
         /// <summary>
         /// Picks the best capture target from changed elements: changed sheet, then changed view
-        /// or schedule, then the most frequent 2D owner view, then 3D around changed model
-        /// elements, then active view for delete-only edits, else skipped.
+        /// or schedule, then added 2D annotations' owner view, then 3D around changed model
+        /// elements (focusing on added ones when present), then modified 2D annotations' owner
+        /// view, then active view for delete-only edits, else skipped.
         /// </summary>
         public static PreviewAutoTarget SelectAutoTarget(
             IReadOnlyList<PreviewElementInfo> changed, bool hasDeletes, bool activeViewPrintable) {
             if (changed != null) {
-                var sheet = changed.FirstOrDefault(e => e.IsSheet);
-                if (sheet != null)
-                    return PreviewAutoTarget.ForView(sheet.Id);
-                var view = changed.FirstOrDefault(e => e.IsPrintableView);
-                if (view != null)
-                    return PreviewAutoTarget.ForView(view.Id);
-                var ownerId = MostFrequentOwnerView(changed);
-                if (ownerId.HasValue)
-                    return PreviewAutoTarget.ForView(ownerId.Value);
-                var modelIds = changed.Where(e => e.IsModel3D).Select(e => e.Id).Distinct().ToList();
-                if (modelIds.Count > 0)
-                    return PreviewAutoTarget.ForThreeD(modelIds);
+                var direct = SelectDirectTarget(changed);
+                if (direct != null)
+                    return direct;
             }
             if (hasDeletes && activeViewPrintable)
                 return PreviewAutoTarget.ForActive();
             return PreviewAutoTarget.Skipped("no_visual_changes");
         }
 
-        private static long? MostFrequentOwnerView(IReadOnlyList<PreviewElementInfo> changed) {
+        private static PreviewAutoTarget SelectDirectTarget(IReadOnlyList<PreviewElementInfo> changed) {
+            var sheet = changed.FirstOrDefault(e => e.IsSheet);
+            if (sheet != null)
+                return PreviewAutoTarget.ForView(sheet.Id);
+            var view = changed.FirstOrDefault(e => e.IsPrintableView);
+            if (view != null)
+                return PreviewAutoTarget.ForView(view.Id);
+            var addedOwner = MostFrequentOwnerView(changed.Where(e => e.IsAdded));
+            if (addedOwner.HasValue)
+                return PreviewAutoTarget.ForView(addedOwner.Value);
+            var modelIds = ModelIdsToFrame(changed);
+            if (modelIds.Count > 0)
+                return PreviewAutoTarget.ForThreeD(modelIds);
+            var modifiedOwner = MostFrequentOwnerView(changed);
+            return modifiedOwner.HasValue ? PreviewAutoTarget.ForView(modifiedOwner.Value) : null;
+        }
+
+        private static List<long> ModelIdsToFrame(IReadOnlyList<PreviewElementInfo> changed) {
+            var addedModel = changed.Where(e => e.IsAdded && e.IsModel3D).Select(e => e.Id).Distinct().ToList();
+            if (addedModel.Count > 0)
+                return addedModel;
+            return changed.Where(e => e.IsModel3D).Select(e => e.Id).Distinct().ToList();
+        }
+
+        private static long? MostFrequentOwnerView(IEnumerable<PreviewElementInfo> changed) {
             var top = changed
                 .Where(e => e.PrintableOwnerViewId.HasValue)
                 .GroupBy(e => e.PrintableOwnerViewId.Value)
