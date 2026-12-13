@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
@@ -14,6 +18,15 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
     /// failures are returned under <c>preview_capture.error</c> and never fail the dry run.
     /// </summary>
     internal static class AgentPreviewCapture {
+        private static readonly HashSet<long> NonFramingCategories = new HashSet<long> {
+            (long)BuiltInCategory.OST_StairsRailingBaluster,
+            (long)BuiltInCategory.OST_SketchLines,
+            (long)BuiltInCategory.OST_Lines,
+            (long)BuiltInCategory.OST_CLines,
+            (long)BuiltInCategory.OST_StairsPaths,
+            (long)BuiltInCategory.OST_RailingRailPathExtensionLines,
+        };
+
         public static JObject Capture(
             UIApplication app, Document doc, AgentRunGuard guard, AgentPreviewCaptureOptions options) {
             if (doc == null || !guard.HasOpenGroup)
@@ -23,8 +36,12 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 if (skipReason != null)
                     return Skipped(skipReason);
                 var request = AgentCapture.Parse(captureParams);
+                JObject captured;
                 using (guard.SuspendForCapture())
-                    return (JObject)AgentCapture.Capture(app, doc, request);
+                    captured = (JObject)AgentCapture.Capture(app, doc, request);
+                if (string.Equals(request.View, "3d", StringComparison.OrdinalIgnoreCase))
+                    TrimTemporary3dPadding(captured);
+                return captured;
             }
             catch (AgentException ex) {
                 return Error(ex.Code, ex.Message);
@@ -98,7 +115,12 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         }
 
         private static List<long> ChangedModelIds(Document doc, AgentChangeSet changes) {
-            return changes.Touched
+            var added = ModelIdsFrom(doc, changes.Added);
+            return added.Count > 0 ? added : ModelIdsFrom(doc, changes.Touched);
+        }
+
+        private static List<long> ModelIdsFrom(Document doc, IEnumerable<ElementId> ids) {
+            return ids
                 .Select(doc.GetElement)
                 .Where(e => e != null && IsModel3D(e))
                 .Select(e => AgentIds.ToValue(e.Id))
@@ -111,14 +133,90 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         }
 
         private static bool IsModel3D(Element element) {
-            if (element is ElementType || element is View)
+            if (element is ElementType || element is View || element is CurveElement
+                || element is ReferencePlane || element is SketchPlane)
                 return false;
             if (element.OwnerViewId != null && element.OwnerViewId != ElementId.InvalidElementId)
                 return false;
             if (element.Category == null || element.Category.CategoryType != CategoryType.Model)
                 return false;
+            if (NonFramingCategories.Contains(AgentIds.ToValue(element.Category.Id)))
+                return false;
             try { return element.get_BoundingBox(null) != null; }
             catch (Exception) { return false; }
+        }
+
+        private static void TrimTemporary3dPadding(JObject captured) {
+            var path = captured?["path"]?.Value<string>();
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                return;
+            if (!TryTrimWhiteBorder(path, out var w, out var h))
+                return;
+            captured["width"] = w;
+            captured["height"] = h;
+        }
+
+        // Revit's 3D FitToPage export includes unclipped extents of section-box-cut walls,
+        // leaving tall pure-white bands; trimming empty white margin keeps the preview tight.
+        internal static bool TryTrimWhiteBorder(string path, out int outW, out int outH) {
+            outW = 0;
+            outH = 0;
+            System.Drawing.Rectangle crop;
+            using (var src = new Bitmap(path)) {
+                var bounds = FindNonWhiteBounds(src);
+                if (bounds.IsEmpty)
+                    return false;
+                crop = PadBounds(bounds, src.Width, src.Height);
+                if (crop.Width >= src.Width * 0.85 && crop.Height >= src.Height * 0.85)
+                    return false;
+                var temp = path + ".trim.png";
+                using (var dst = src.Clone(crop, src.PixelFormat))
+                    dst.Save(temp, ImageFormat.Png);
+            }
+            File.Delete(path);
+            File.Move(path + ".trim.png", path);
+            outW = crop.Width;
+            outH = crop.Height;
+            return true;
+        }
+
+        private static System.Drawing.Rectangle FindNonWhiteBounds(Bitmap bmp) {
+            var rect = new System.Drawing.Rectangle(0, 0, bmp.Width, bmp.Height);
+            var data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+            try {
+                int stride = Math.Abs(data.Stride);
+                var buf = new byte[stride * bmp.Height];
+                Marshal.Copy(data.Scan0, buf, 0, buf.Length);
+                return ScanBounds(buf, stride, bmp.Width, bmp.Height);
+            }
+            finally { bmp.UnlockBits(data); }
+        }
+
+        private static System.Drawing.Rectangle ScanBounds(byte[] buf, int stride, int w, int h) {
+            int minX = w, minY = h, maxX = -1, maxY = -1;
+            for (int y = 0; y < h; y++) {
+                int row = y * stride;
+                for (int x = 0; x < w; x++) {
+                    int i = row + x * 3;
+                    if (buf[i] < 250 || buf[i + 1] < 250 || buf[i + 2] < 250) {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+            return maxX < minX ? System.Drawing.Rectangle.Empty
+                : new System.Drawing.Rectangle(minX, minY, maxX - minX + 1, maxY - minY + 1);
+        }
+
+        private static System.Drawing.Rectangle PadBounds(System.Drawing.Rectangle b, int w, int h) {
+            int pad = Math.Max(16, (int)(Math.Max(b.Width, b.Height) * 0.04));
+            int x0 = Math.Max(0, b.Left - pad);
+            int y0 = Math.Max(0, b.Top - pad);
+            int x1 = Math.Min(w, b.Right + pad);
+            int y1 = Math.Min(h, b.Bottom + pad);
+            return new System.Drawing.Rectangle(x0, y0, x1 - x0, y1 - y0);
         }
 
         private static JObject Skipped(string reason) => new JObject { ["skipped"] = reason };
