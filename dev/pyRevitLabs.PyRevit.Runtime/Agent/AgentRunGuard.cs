@@ -60,6 +60,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         private TransactionGroup group;
         private bool assimilationRequested;
         private bool documentEventsArmed;
+        private bool captureSuspended;
         private AgentDialogCapture dialogCapture;
         private readonly AgentExportFolder exportFolder;
 
@@ -204,6 +205,26 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             dialogCapture?.Disarm();
         }
 
+        /// <summary>
+        /// Temporarily pauses change recording and export blocking while host-controlled preview
+        /// capture runs inside the open dry-run transaction group.
+        /// </summary>
+        public IDisposable SuspendForCapture() {
+            captureSuspended = true;
+            return new CaptureSuspension(this);
+        }
+
+        private sealed class CaptureSuspension : IDisposable {
+            private AgentRunGuard owner;
+            public CaptureSuspension(AgentRunGuard owner) { this.owner = owner; }
+            public void Dispose() {
+                if (owner == null)
+                    return;
+                owner.captureSuspended = false;
+                owner = null;
+            }
+        }
+
         public void RollBack() {
             try {
                 RollBackGroup();
@@ -333,6 +354,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         }
 
         private void OnDocumentChanged(object sender, DocumentChangedEventArgs e) {
+            if (captureSuspended)
+                return;
             var changed = e.GetDocument();
             if (IsWatchedDocument(changed))
                 changes.Record(e);
@@ -419,6 +442,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         }
 
         private void OnFileExporting(object sender, FileExportingEventArgs e) {
+            if (captureSuspended)
+                return;
             var insideExportFolder = exportFolder != null && exportFolder.Contains(e.Path);
             if (IsBackgroundExport(e)) {
                 var entry = Block(e, null, "background_export", e.Path);
@@ -445,6 +470,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         }
 
         private void OnViewExporting(object sender, ViewExportingEventArgs e) {
+            if (captureSuspended)
+                return;
             Block(e, null, "view_export");
         }
 
@@ -686,6 +713,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         private bool recordedAddition;
 
         public bool IsEmpty => added.Count == 0 && modified.Count == 0 && deleted.Count == 0;
+
+        public bool HasDeleted => deleted.Count > 0;
 
         public ICollection<ElementId> Added => added.ToList();
 

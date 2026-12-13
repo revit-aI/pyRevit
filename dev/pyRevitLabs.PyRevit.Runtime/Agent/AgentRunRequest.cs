@@ -36,6 +36,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         public AgentEngine Engine { get; private set; }
         public string InputsJson { get; private set; }
         public string Workspace { get; private set; }
+        public AgentPreviewCaptureOptions PreviewCapture { get; private set; }
 
         /// <summary>
         /// The JSON-RPC <c>id</c> the client sent, kept in the run record so a caller that lost
@@ -100,6 +101,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                     ? "{}"
                     : inputs.ToString(Formatting.None),
                 Workspace = string.IsNullOrWhiteSpace(workspace) ? null : Path.GetFullPath(workspace),
+                PreviewCapture = AgentPreviewCaptureOptions.Parse(parameters["preview_capture"]),
                 TimeoutSeconds = timeoutSeconds,
             };
         }
@@ -135,7 +137,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         }
 
         public JObject ToJson() {
-            return new JObject {
+            var record = new JObject {
                 ["title"] = Title,
                 ["reason"] = Reason,
                 ["mode"] = ModeName,
@@ -145,6 +147,9 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 ["timeout_s"] = TimeoutSeconds,
                 ["request_id"] = RequestId,
             };
+            if (PreviewCapture != null)
+                record["preview_capture"] = PreviewCapture.Raw.DeepClone();
+            return record;
         }
 
         private static AgentRunMode ParseMode(string mode) {

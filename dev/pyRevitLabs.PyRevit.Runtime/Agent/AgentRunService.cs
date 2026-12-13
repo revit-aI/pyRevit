@@ -343,6 +343,11 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                             Policy = AgentRunDecision.Stricter(policyAtStart, policyInForce.Tighten(ReadPolicy())),
                         });
                         timings.Lap("decide");
+                        JObject previewCapture = null;
+                        if (verdict == AgentRunVerdict.DryRunRolledBack && request.PreviewCapture != null) {
+                            previewCapture = AgentPreviewCapture.Capture(app, doc, guard, request.PreviewCapture);
+                            timings.Lap("preview_capture");
+                        }
                         verdict = CarryOut(
                             app, verdict, guard, context, doc, uidoc, request, runId, runDir, sessionId, exitCode, changes, highlight,
                             timings);
@@ -362,6 +367,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                         }
                         response["exit_code"] = exitCode;
                         response["changes"] = changes;
+                        if (previewCapture != null)
+                            response["preview_capture"] = previewCapture;
                         response["failures"] = guard.Failures;
                         response["dialogs"] = guard.Dialogs;
                         response["blocked"] = guard.Blocked;
