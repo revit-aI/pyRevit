@@ -93,6 +93,17 @@ public class McpRunResultsTests {
         }
 
         [Fact]
+        public void PreviewCaptureIsKeptWhenPresent() {
+            Assert.Null(PyRevitMcpRunResults.Compact(Run("dry_run"))["preview_capture"]);
+
+            var compact = PyRevitMcpRunResults.Compact(Run("dry_run", extra: new JObject {
+                ["preview_capture"] = new JObject { ["path"] = @"C:\captures\dry.png", ["image_base64"] = "QUJD" },
+            }));
+            Assert.Equal(@"C:\captures\dry.png", compact["preview_capture"].Value<string>("path"));
+            Assert.Equal("QUJD", compact["preview_capture"].Value<string>("image_base64"));
+        }
+
+        [Fact]
         public void ModifiedElementsAreDescribedInline() {
             var changes = Changes(modified: 1);
             changes["modified"] = new JArray(new JObject {
