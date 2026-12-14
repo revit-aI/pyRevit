@@ -344,7 +344,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                         });
                         timings.Lap("decide");
                         JObject previewCapture = null;
-                        if (verdict == AgentRunVerdict.DryRunRolledBack && request.PreviewCapture != null && !request.CallerGone) {
+                        if (verdict == AgentRunVerdict.DryRunRolledBack && request.PreviewCapture != null && !request.CallerGone.IsCancellationRequested) {
                             previewCapture = AgentPreviewCapture.Capture(app, doc, guard, request.PreviewCapture);
                             timings.Lap("preview_capture");
                         }

@@ -404,7 +404,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             foreach (var message in accessor.GetFailureMessages()) {
                 var severity = message.GetSeverity();
                 if (record && failures.Count < MaxRecordedEntries)
-                    RecordFailure(accessor, failing, message, severity);
+                    RecordFailure(accessor, failing, severity, message.GetDescriptionText(), message.GetFailingElementIds());
 
                 if (severity == FailureSeverity.Warning)
                     accessor.DeleteWarning(message);
@@ -418,11 +418,12 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         }
 
         private void RecordFailure(
-            FailuresAccessor accessor, Document failing, FailureMessage message, FailureSeverity severity) {
+            FailuresAccessor accessor, Document failing, FailureSeverity severity,
+            string description, IEnumerable<ElementId> elementIds) {
             failures.Add(new JObject {
                 ["severity"] = severity.ToString(),
-                ["description"] = message.GetDescriptionText(),
-                ["element_ids"] = new JArray(message.GetFailingElementIds().Select(AgentIds.ToValue)),
+                ["description"] = description,
+                ["element_ids"] = new JArray(elementIds.Select(AgentIds.ToValue)),
                 ["transaction"] = accessor.GetTransactionName(),
                 ["document"] = failing.Title,
             });
