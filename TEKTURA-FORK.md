@@ -20,7 +20,8 @@ We maintain **two** intentional functional drifts on top of upstream `v7.1.0.263
 - **Behavior change:**
   - `run` accepts an optional `preview_capture` object on `dry_run` requests (backwards-compatible; omitted by default).
   - Best-effort: capture errors return under `preview_capture.error` and never fail the dry run unless temporary capture rollback fails.
-  - `AgentRunGuard.SuspendForCapture(captureDir)` temporarily routes watched-document changes into a separate change set (still checked on rollback), suppresses recording capture-only warnings/errors, and permits synchronous exports only into `captureDir`.
+  - `AgentRunGuard.SuspendForCapture(preResolvedCaptureFolder)` temporarily routes watched-document changes into a separate change set (still checked on rollback), suppresses recording capture-only warnings/errors, and permits synchronous exports only into the `AgentPaths.CapturesDir` folder resolved before script execution.
+  - Surfaces `rollback_failure` on `rollback_incomplete` responses (including MCP compact results) and rejects `preview_capture.view_type` explicitly on 7.1 (`AgentCapture` does not support `view_type` in 7.1).
   - Strips `preview_capture.image_base64` before writing `response.json` to disk; MCP `run_modify` lifts `preview_capture.image_base64` into an image content block.
 - **Files touched:**
   - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentPreviewCapture.cs` *(new)* — orchestrates preview capture, 3D framing, and whitespace trimming inside the open dry-run transaction group.
@@ -28,8 +29,8 @@ We maintain **two** intentional functional drifts on top of upstream `v7.1.0.263
   - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentExportFolder.cs` *(new; backported from upstream `develop`)* — final-path-verified export folder containment check so capture exports cannot escape `AgentPaths.CapturesDir`.
   - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentRunGuard.cs` — adds `SuspendForCapture`, `MarkCaptureRollbackFailed`, `RollbackFailureReason`, `AgentChangeSet.HasDeleted`, and capture-scoped event handling.
   - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentRunRequest.cs` — parses and serializes optional `preview_capture`.
-  - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentRunService.cs` — runs `AgentPreviewCapture.Capture` on `DryRunRolledBack` and strips `image_base64` from `response.json`.
-  - `dev/pyRevitLabs/pyRevitCLI/PyRevitMcpRunResults.cs` — preserves `preview_capture` in compact MCP results.
+  - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentRunService.cs` — pre-resolves `AgentExportFolder` for `AgentPaths.CapturesDir`, runs `AgentPreviewCapture.Capture` on `DryRunRolledBack`, surfaces `rollback_failure`, and strips `image_base64` from `response.json`.
+  - `dev/pyRevitLabs/pyRevitCLI/PyRevitMcpRunResults.cs` — preserves `preview_capture` and `rollback_failure` in compact MCP results.
   - `dev/pyRevitLabs/pyRevitCLI/PyRevitMcpServer.cs` — forwards `preview_capture` on non-query runs, adds it to `run_modify` schema, and lifts its PNG into an MCP image block.
   - `dev/pyRevitLabs/tests/pyRevitLabs.PyRevit.Runtime.Agent.Tests/AgentPreviewCaptureTests.cs` *(new)*, `RevitTestDoubles.cs`, `pyRevitLabs.PyRevit.Runtime.Agent.Tests.csproj` — unit tests for options, auto-target selection, guard suspension, and trim math.
   - `dev/pyRevitLabs/tests/pyRevitCLI.Tests/McpRunResultsTests.cs`, `McpServerTests.cs` — unit tests for MCP forwarding and image lifting.
@@ -42,7 +43,7 @@ We maintain **two** intentional functional drifts on top of upstream `v7.1.0.263
 - **Behavior change:**
   - `AgentHost.Configure` starts normally in elevated Revit instead of stopping.
   - `AgentPipeServer` creates every pipe natively via `CreateNamedPipe` with `FILE_FLAG_FIRST_PIPE_INSTANCE` and `PIPE_REJECT_REMOTE_CLIENTS` on both .NET Framework and .NET Core.
-  - When the host token is High integrity (`S-1-16-12288`, `0x3000`) or above, the pipe security descriptor adds a Mandatory Integrity Label SACL (`S:(ML;;NWNR;;;<integritySid>)`) blocking unelevated clients of the same user from reading or writing the pipe.
+  - When the host token is High integrity (`S-1-16-12288`, `0x3000`) or above, the pipe security descriptor adds a Mandatory Integrity Label SACL (`S:(ML;;NWNR;;;<integritySid>)`) blocking unelevated clients of the same user from reading or writing the pipe; token integrity lookup fails closed if it cannot be determined.
 - **Files touched:**
   - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentHost.cs` — removes `IsElevated()` refusal and updates remarks.
   - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentPipeServer.cs` — unified native pipe creation with `PIPE_REJECT_REMOTE_CLIENTS` and High+ mandatory integrity label SACL.

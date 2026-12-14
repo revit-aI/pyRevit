@@ -261,7 +261,6 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         private const uint SddlRevision1 = 1;
         private const uint HighMandatoryRid = 0x3000;
         private const string MandatoryLabelPrefix = "S-1-16-";
-        private const string HighMandatorySid = "S-1-16-12288";
 
         [StructLayout(LayoutKind.Sequential)]
         private struct SecurityAttributes {
@@ -306,7 +305,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             }
         }
 
-        private static byte[] BuildPipeSecurityDescriptor() {
+        internal static byte[] BuildPipeSecurityDescriptor() {
             var daclSddl = BuildPipeSecurity().GetSecurityDescriptorSddlForm(AccessControlSections.Access);
             var sddl = BuildPipeSecuritySddl(daclSddl, ReadElevatedIntegritySid());
             return ConvertSddlToBinary(sddl);
@@ -340,27 +339,29 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             return sidValue;
         }
 
-        private static string ReadElevatedIntegritySid() {
+        /// <remarks>
+        /// Fails closed: if the current process token's mandatory integrity level cannot be read,
+        /// throws instead of omitting the mandatory label SACL.
+        /// </remarks>
+        internal static string ReadElevatedIntegritySid() {
             using (var identity = WindowsIdentity.GetCurrent()) {
                 var sid = ReadTokenIntegritySid(identity.Token);
-                if (sid != null)
-                    return TryParseHighIntegritySid(sid);
-                return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)
-                    ? HighMandatorySid
-                    : null;
+                return TryParseHighIntegritySid(sid);
             }
         }
 
         private static string ReadTokenIntegritySid(IntPtr token) {
             GetTokenInformation(token, TokenIntegrityLevelClass, IntPtr.Zero, 0, out var length);
             if (length <= 0)
-                return null;
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not query token integrity level buffer size.");
             var buffer = Marshal.AllocHGlobal(length);
             try {
                 if (!GetTokenInformation(token, TokenIntegrityLevelClass, buffer, length, out _))
-                    return null;
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not read token integrity level.");
                 var sidPtr = Marshal.ReadIntPtr(buffer);
-                return sidPtr == IntPtr.Zero ? null : new SecurityIdentifier(sidPtr).Value;
+                if (sidPtr == IntPtr.Zero)
+                    throw new InvalidOperationException("Token integrity level SID pointer was null.");
+                return new SecurityIdentifier(sidPtr).Value;
             }
             finally {
                 Marshal.FreeHGlobal(buffer);

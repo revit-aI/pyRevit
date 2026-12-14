@@ -26,7 +26,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         };
 
         public static JObject Capture(
-            UIApplication app, Document doc, AgentRunGuard guard, AgentPreviewCaptureOptions options) {
+            UIApplication app, Document doc, AgentRunGuard guard, AgentPreviewCaptureOptions options,
+            AgentExportFolder preResolvedCaptureFolder = null) {
             if (doc == null)
                 return Skipped("no_active_document");
             if (doc.IsReadOnly)
@@ -34,7 +35,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             if (!guard.HasOpenGroup)
                 return Skipped("no_open_group");
             try {
-                return RunCapture(app, doc, guard, options);
+                return RunCapture(app, doc, guard, options, preResolvedCaptureFolder);
             }
             catch (AgentException ex) {
                 return HandleAgentException(guard, ex);
@@ -45,15 +46,20 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         }
 
         private static JObject RunCapture(
-            UIApplication app, Document doc, AgentRunGuard guard, AgentPreviewCaptureOptions options) {
+            UIApplication app, Document doc, AgentRunGuard guard, AgentPreviewCaptureOptions options,
+            AgentExportFolder preResolvedCaptureFolder) {
             var captureParams = BuildCaptureParams(app, doc, guard, options, out var skipReason);
             if (skipReason != null)
                 return Skipped(skipReason);
             var request = AgentCapture.Parse(captureParams);
-            var captureDir = AgentPaths.CapturesDir;
-            Directory.CreateDirectory(captureDir);
+            var captureFolder = preResolvedCaptureFolder;
+            if (captureFolder == null) {
+                var captureDir = AgentPaths.CapturesDir;
+                Directory.CreateDirectory(captureDir);
+                captureFolder = new AgentExportFolder(captureDir);
+            }
             JObject captured;
-            using (guard.SuspendForCapture(captureDir))
+            using (guard.SuspendForCapture(captureFolder))
                 captured = (JObject)AgentCapture.Capture(app, request);
             if (ShouldTrim3dPadding(request))
                 TryTrimAndUpdate(captured);
@@ -172,6 +178,10 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             catch (Exception) { return false; }
         }
 
+        /// <remarks>
+        /// Trimming is purely cosmetic; any GDI+ or I/O failure is swallowed so the untrimmed capture
+        /// is still returned to the caller.
+        /// </remarks>
         private static void TryTrimAndUpdate(JObject captured) {
             var path = captured?["path"]?.Value<string>();
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
@@ -188,12 +198,13 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                     captured["image_base64"] = Convert.ToBase64String(File.ReadAllBytes(path));
             }
             catch (Exception) {
-                // Trimming is purely cosmetic; retain the untrimmed capture on any GDI+/IO failure.
             }
         }
 
-        // Revit's 3D FitToPage export includes unclipped extents of section-box-cut walls,
-        // leaving tall pure-white bands; trimming empty white margin keeps the preview tight.
+        /// <remarks>
+        /// Revit's 3D FitToPage export includes unclipped extents of section-box-cut walls,
+        /// leaving tall pure-white bands; trimming empty white margin keeps the preview tight.
+        /// </remarks>
         internal static bool TryTrimWhiteBorder(string path, out int outW, out int outH, out bool isBlank) {
             outW = 0;
             outH = 0;

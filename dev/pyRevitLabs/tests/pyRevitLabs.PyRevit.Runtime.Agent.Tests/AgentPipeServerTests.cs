@@ -73,6 +73,22 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
             Assert.Single(parsed.SystemAcl);
         }
 
+        /// <summary>The live process descriptor always parses cleanly and includes a mandatory label SACL whenever running at High integrity or above.</summary>
+        [Fact]
+        [Trait("Level", "Integration")]
+        public void ProcessPipeSecurityDescriptorMatchesCurrentIntegrityLevel() {
+            var elevatedSid = AgentPipeServer.ReadElevatedIntegritySid();
+            var bytes = AgentPipeServer.BuildPipeSecurityDescriptor();
+            var parsed = new RawSecurityDescriptor(bytes, 0);
+
+            Assert.NotNull(parsed.DiscretionaryAcl);
+            Assert.Equal(2, parsed.DiscretionaryAcl.Count);
+            if (elevatedSid != null) {
+                Assert.NotNull(parsed.SystemAcl);
+                Assert.Single(parsed.SystemAcl);
+            }
+        }
+
         /// <summary>A server that can never create its pipe stops and says so, so the host stops advertising it (#3949).</summary>
         [Fact]
         [Trait("Level", "Integration")]

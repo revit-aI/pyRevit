@@ -232,6 +232,11 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 };
 
                 timings.Lap("prepare");
+                AgentExportFolder captureExportFolder = null;
+                if (request.PreviewCapture != null) {
+                    Directory.CreateDirectory(AgentPaths.CapturesDir);
+                    captureExportFolder = new AgentExportFolder(AgentPaths.CapturesDir);
+                }
                 var guard = new AgentRunGuard(app, doc);
                 using (guard) {
                     try {
@@ -268,7 +273,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                         timings.Lap("decide");
                         JObject previewCapture = null;
                         if (verdict == AgentRunVerdict.DryRunRolledBack && request.PreviewCapture != null) {
-                            previewCapture = AgentPreviewCapture.Capture(app, doc, guard, request.PreviewCapture);
+                            previewCapture = AgentPreviewCapture.Capture(
+                                app, doc, guard, request.PreviewCapture, captureExportFolder);
                             timings.Lap("preview_capture");
                         }
                         verdict = CarryOut(verdict, guard, context, uidoc, request, runId, exitCode, changes, highlight, timings);
@@ -301,6 +307,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 if (guard.RollbackFailed) {
                     response["status"] = "error";
                     response["decision"] = "rollback_incomplete";
+                    if (!string.IsNullOrEmpty(guard.RollbackFailureReason))
+                        response["rollback_failure"] = guard.RollbackFailureReason;
                     SetErrorIfMissing(context, "rollback_incomplete",
                         "The host could not roll back the run, so its changes may remain in the active document. "
                         + "Ask the user to undo them in Revit or close the document without saving.");

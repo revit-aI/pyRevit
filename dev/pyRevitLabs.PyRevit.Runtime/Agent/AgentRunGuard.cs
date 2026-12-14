@@ -160,8 +160,17 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         /// <paramref name="captureDir"/> while host-controlled preview capture runs inside the open
         /// dry-run transaction group.
         /// </summary>
-        public IDisposable SuspendForCapture(string captureDir = null) {
-            captureExportFolder = string.IsNullOrEmpty(captureDir) ? null : new AgentExportFolder(captureDir);
+        public IDisposable SuspendForCapture(string captureDir) {
+            return SuspendForCapture(string.IsNullOrEmpty(captureDir) ? null : new AgentExportFolder(captureDir));
+        }
+
+        /// <summary>
+        /// Temporarily suspends capture-interfering guard handlers using an
+        /// <see cref="AgentExportFolder"/> resolved before the script ran (or null to block all
+        /// file exports during capture).
+        /// </summary>
+        public IDisposable SuspendForCapture(AgentExportFolder preResolvedCaptureFolder = null) {
+            captureExportFolder = preResolvedCaptureFolder;
             captureSuspended = true;
             return new CaptureSuspension(this);
         }

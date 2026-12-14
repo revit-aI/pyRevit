@@ -98,9 +98,11 @@ public class McpRunResultsTests {
 
             var compact = PyRevitMcpRunResults.Compact(Run("dry_run", extra: new JObject {
                 ["preview_capture"] = new JObject { ["path"] = @"C:\captures\dry.png", ["image_base64"] = "QUJD" },
+                ["rollback_failure"] = "temp view stuck",
             }));
             Assert.Equal(@"C:\captures\dry.png", compact["preview_capture"].Value<string>("path"));
             Assert.Equal("QUJD", compact["preview_capture"].Value<string>("image_base64"));
+            Assert.Equal("temp view stuck", compact.Value<string>("rollback_failure"));
         }
 
         [Fact]

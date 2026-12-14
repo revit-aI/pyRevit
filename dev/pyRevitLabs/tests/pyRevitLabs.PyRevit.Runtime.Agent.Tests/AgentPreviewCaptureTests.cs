@@ -34,6 +34,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
             Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["mode"] = "viewport" }));
             Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["mode"] = "viewport", ["view"] = "3d" }));
             Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["view_type"] = "FloorPlan" }));
+            Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["view"] = "Level 1", ["view_type"] = "FloorPlan" }));
             Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["eye"] = new JArray(0, 0, 10) }));
             Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["section"] = new JObject() }));
         }
@@ -83,16 +84,24 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
             Assert.Equal("1", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { addedWall, addedPlan, addedSheet }, false, true).ViewSelector);
             Assert.Equal("2", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { addedWall, addedTag, addedPlan }, false, true).ViewSelector);
             Assert.Equal("20", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { addedWall, addedTag }, false, true).ViewSelector);
-
-            // Regen-modified views/sheets/tags must not hijack newly added 3D geometry.
-            var added3D = AgentPreviewCaptureOptions.SelectAutoTarget(
-                new[] { modifiedSheet, modifiedPlan, regenTag, modifiedWall, addedWall }, false, true);
-            Assert.Equal(PreviewAutoKind.ThreeD, added3D.Kind);
-            Assert.Equal(new long[] { 6 }, added3D.ElementIds);
-
             Assert.Equal("11", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { modifiedPlan, modifiedSheet }, false, true).ViewSelector);
             Assert.Equal("12", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { regenTag, modifiedPlan }, false, true).ViewSelector);
             Assert.Equal("40", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { regenTag }, false, true).ViewSelector);
+        }
+
+        [Fact]
+        public void AutoTargetIgnoresRegenModifiedViewsWhen3DAdded() {
+            var modifiedSheet = new PreviewElementInfo { Id = 11, IsAdded = false, IsSheet = true };
+            var modifiedPlan = new PreviewElementInfo { Id = 12, IsAdded = false, IsPrintableView = true };
+            var regenTag = new PreviewElementInfo { Id = 8, IsAdded = false, PrintableOwnerViewId = 40 };
+            var addedWall = new PreviewElementInfo { Id = 6, IsAdded = true, IsModel3D = true };
+            var modifiedWall = new PreviewElementInfo { Id = 9, IsAdded = false, IsModel3D = true };
+
+            var added3D = AgentPreviewCaptureOptions.SelectAutoTarget(
+                new[] { modifiedSheet, modifiedPlan, regenTag, modifiedWall, addedWall }, false, true);
+
+            Assert.Equal(PreviewAutoKind.ThreeD, added3D.Kind);
+            Assert.Equal(new long[] { 6 }, added3D.ElementIds);
         }
 
         [Fact]
@@ -133,7 +142,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
             var tempViewId = new ElementId();
             using (var guard = new AgentRunGuard(app, doc)) {
                 guard.Arm("Test");
-                var token = guard.SuspendForCapture(null);
+                var token = guard.SuspendForCapture();
                 using (token) {
                     Assert.True(app.Application.ExportView());
                     Assert.False(app.Application.ExportFile(@"C:\outside\bad.png"));
@@ -142,11 +151,24 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
                     app.Application.Change(doc, added: new[] { tempViewId });
                     app.Application.Change(other);
                 }
-                token.Dispose(); // double-dispose must be a safe no-op
                 Assert.True(guard.Changes.IsEmpty);
                 Assert.True(guard.ChangedOtherOpenDocument);
                 guard.RollBack();
                 Assert.True(guard.RollbackFailed);
+            }
+        }
+
+        [Fact]
+        public void SuspendForCaptureDoubleDisposeIsSafeNoOp() {
+            var app = new UIApplication();
+            var doc = new Document { Title = "Tower" };
+            app.Application.Documents.Add(doc);
+            using (var guard = new AgentRunGuard(app, doc)) {
+                guard.Arm("Test");
+                var token = guard.SuspendForCapture();
+                token.Dispose();
+                token.Dispose();
+                Assert.False(app.Application.ExportView());
             }
         }
 
@@ -160,7 +182,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
                 var warning = new FailureMessage(FailureSeverity.Warning, "Minor capture warning");
                 var error = new FailureMessage(FailureSeverity.Error, "Capture error");
                 var accessor = new FailuresAccessor(doc, warning, error);
-                using (guard.SuspendForCapture(null)) {
+                using (guard.SuspendForCapture()) {
                     var result = app.Application.ProcessFailures(accessor);
                     Assert.Equal(FailureProcessingResult.ProceedWithRollBack, result);
                 }
@@ -220,14 +242,16 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
         [Fact]
         public void TrimMathScanRowUsesWhiteThreshold() {
             var row = Enumerable.Repeat((byte)255, 10 * 3).ToArray();
-            row[3 * 3] = 253; // white (ignored)
-            row[7 * 3 + 2] = 252; // non-white (detected)
+            const int ignoredNearWhitePixel = 3;
+            const int detectedNonWhitePixel = 7;
+            row[ignoredNearWhitePixel * 3] = 253;
+            row[detectedNonWhitePixel * 3 + 2] = 252;
             int minX = 10, minY = 10, maxX = -1, maxY = -1;
 
             AgentPreviewTrimMath.ScanRow(row, 10, 4, ref minX, ref minY, ref maxX, ref maxY);
 
-            Assert.Equal(7, minX);
-            Assert.Equal(7, maxX);
+            Assert.Equal(detectedNonWhitePixel, minX);
+            Assert.Equal(detectedNonWhitePixel, maxX);
             Assert.Equal(4, minY);
             Assert.Equal(4, maxY);
         }
