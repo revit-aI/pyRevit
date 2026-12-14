@@ -343,6 +343,11 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                             Policy = AgentRunDecision.Stricter(policyAtStart, policyInForce.Tighten(ReadPolicy())),
                         });
                         timings.Lap("decide");
+                        JObject previewCapture = null;
+                        if (verdict == AgentRunVerdict.DryRunRolledBack && request.PreviewCapture != null && !request.CallerGone) {
+                            previewCapture = AgentPreviewCapture.Capture(app, doc, guard, request.PreviewCapture);
+                            timings.Lap("preview_capture");
+                        }
                         verdict = CarryOut(
                             app, verdict, guard, context, doc, uidoc, request, runId, runDir, sessionId, exitCode, changes, highlight,
                             timings);
@@ -362,6 +367,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                         }
                         response["exit_code"] = exitCode;
                         response["changes"] = changes;
+                        if (previewCapture != null)
+                            response["preview_capture"] = previewCapture;
                         response["failures"] = guard.Failures;
                         response["dialogs"] = guard.Dialogs;
                         response["blocked"] = guard.Blocked;
@@ -463,7 +470,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 logger.Debug("[PERF] agent run {0} ({1}, {2}): {3}", runId, request.ModeName, response["engine"]?["implementation"], timings.Describe());
 
                 try {
-                    File.WriteAllText(Path.Combine(runDir, "response.json"), response.ToString(Formatting.Indented), Utf8);
+                    File.WriteAllText(Path.Combine(runDir, "response.json"), ForResponseRecord(response).ToString(Formatting.Indented), Utf8);
                 }
                 catch (Exception ex) {
                     logger.Warn("Could not write agent run record: {0}", ex.Message);
@@ -476,6 +483,14 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             finally {
                 AgentHost.EndTabHighlight(highlight);
             }
+        }
+
+        private static JObject ForResponseRecord(JObject response) {
+            if (!(response["preview_capture"] is JObject preview) || preview["image_base64"] == null)
+                return response;
+            var copy = (JObject)response.DeepClone();
+            ((JObject)copy["preview_capture"]).Remove("image_base64");
+            return copy;
         }
 
         private static void WriteRequestRecord(string runDir, AgentRunRequest request, string sessionId, string document) {

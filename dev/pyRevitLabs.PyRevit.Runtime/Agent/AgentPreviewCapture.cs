@@ -1,0 +1,256 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+
+using Autodesk.Revit.DB;
+using Autodesk.Revit.UI;
+
+using pyRevitLabs.Json.Linq;
+
+namespace PyRevitLabs.PyRevit.Runtime.Agent {
+    /// <summary>
+    /// Captures a preview PNG during a <c>dry_run</c> while the run's transaction group is still
+    /// open, before <see cref="AgentRunGuard.RollBack"/> reverts the model. Best-effort: capture
+    /// failures are returned under <c>preview_capture.error</c> and never fail the dry run unless
+    /// rollback of the temporary capture group fails.
+    /// </summary>
+    internal static class AgentPreviewCapture {
+        private static readonly HashSet<long> NonFramingCategories = new HashSet<long> {
+            (long)BuiltInCategory.OST_StairsRailingBaluster,
+            (long)BuiltInCategory.OST_RailingRailPathExtensionLines,
+            (long)BuiltInCategory.OST_VolumeOfInterest,
+        };
+
+        public static JObject Capture(
+            UIApplication app, Document doc, AgentRunGuard guard, AgentPreviewCaptureOptions options) {
+            if (doc == null)
+                return Skipped("no_active_document");
+            if (doc.IsReadOnly)
+                return Skipped("document_read_only");
+            if (!guard.HasOpenGroup)
+                return Skipped("no_open_group");
+            try {
+                return RunCapture(app, doc, guard, options);
+            }
+            catch (AgentException ex) {
+                return HandleAgentException(guard, ex);
+            }
+            catch (Exception ex) {
+                return HandleUnexpectedException(guard, ex);
+            }
+        }
+
+        private static JObject RunCapture(
+            UIApplication app, Document doc, AgentRunGuard guard, AgentPreviewCaptureOptions options) {
+            var captureParams = BuildCaptureParams(app, doc, guard, options, out var skipReason);
+            if (skipReason != null)
+                return Skipped(skipReason);
+            var request = AgentCapture.Parse(captureParams);
+            var captureDir = AgentPaths.CapturesDir;
+            Directory.CreateDirectory(captureDir);
+            JObject captured;
+            using (guard.SuspendForCapture(captureDir))
+                captured = (JObject)AgentCapture.Capture(app, doc, request);
+            if (ShouldTrim3dPadding(request))
+                TryTrimAndUpdate(captured);
+            return captured;
+        }
+
+        private static JObject HandleAgentException(AgentRunGuard guard, AgentException ex) {
+            var rollbackFailure = ex.Code == "rollback_incomplete"
+                ? ex.Message
+                : ex.Details?["rollback_failure"]?.Value<string>();
+            if (!string.IsNullOrEmpty(rollbackFailure))
+                guard.MarkCaptureRollbackFailed(rollbackFailure);
+            return Error(ex.Code, ex.Message, ex.Code == "rollback_incomplete" ? null : rollbackFailure);
+        }
+
+        private static JObject HandleUnexpectedException(AgentRunGuard guard, Exception ex) {
+            var rollbackFailure = AgentCaptureGroup.RollbackFailureOf(ex);
+            if (!string.IsNullOrEmpty(rollbackFailure))
+                guard.MarkCaptureRollbackFailed(rollbackFailure);
+            return Error("preview_capture_failed", ex.Message, rollbackFailure);
+        }
+
+        private static bool ShouldTrim3dPadding(AgentCapture.Request request) {
+            return request.Mode == "export"
+                && string.Equals(request.View, "3d", StringComparison.OrdinalIgnoreCase)
+                && request.Eye == null
+                && request.Section == null;
+        }
+
+        private static JObject BuildCaptureParams(
+            UIApplication app, Document doc, AgentRunGuard guard, AgentPreviewCaptureOptions options, out string skipReason) {
+            skipReason = null;
+            if (options.IsAuto)
+                return BuildAutoParams(app, doc, guard, options, out skipReason);
+            var changedIds = options.UseChangedElements
+                ? AgentPreviewCaptureOptions.ModelIdsToFrame(DescribeChanged(doc, guard.Changes))
+                : null;
+            if (options.UseChangedElements && string.Equals(options.View, "3d", StringComparison.OrdinalIgnoreCase)
+                && (changedIds == null || changedIds.Count == 0)) {
+                skipReason = "no_3d_elements";
+                return null;
+            }
+            return options.ToCaptureParams(options.View, changedIds);
+        }
+
+        private static JObject BuildAutoParams(
+            UIApplication app, Document doc, AgentRunGuard guard, AgentPreviewCaptureOptions options, out string skipReason) {
+            skipReason = null;
+            var uidoc = AgentDocuments.ActiveUIDocumentFor(app, doc);
+            var activePrintable = IsPrintable(uidoc?.ActiveView);
+            var described = DescribeChanged(doc, guard.Changes);
+            var target = AgentPreviewCaptureOptions.SelectAutoTarget(
+                described, guard.Changes.HasDeleted, activePrintable);
+            if (target.Kind == PreviewAutoKind.Skipped) {
+                skipReason = target.SkipReason;
+                return null;
+            }
+            return options.ToCaptureParams(target.ViewSelector, target.ElementIds);
+        }
+
+        private static List<PreviewElementInfo> DescribeChanged(Document doc, AgentChangeSet changes) {
+            var addedSet = new HashSet<ElementId>(changes.Added);
+            var list = new List<PreviewElementInfo>();
+            foreach (var id in changes.Touched) {
+                if (list.Count >= AgentPreviewCaptureOptions.MaxElements)
+                    break;
+                var element = doc.GetElement(id);
+                if (element != null)
+                    list.Add(DescribeElement(doc, element, addedSet.Contains(id)));
+            }
+            return list;
+        }
+
+        private static PreviewElementInfo DescribeElement(Document doc, Element element, bool isAdded) {
+            var sheet = element as ViewSheet;
+            var view = element as View;
+            var ownerView = OwnerViewOf(doc, element);
+            return new PreviewElementInfo {
+                Id = AgentIds.ToValue(element.Id),
+                IsAdded = isAdded,
+                IsSheet = sheet != null && !sheet.IsTemplate,
+                IsPrintableView = sheet == null && IsPrintable(view),
+                PrintableOwnerViewId = IsPrintable(ownerView) ? (long?)AgentIds.ToValue(ownerView.Id) : null,
+                IsModel3D = IsModel3D(element),
+            };
+        }
+
+        private static View OwnerViewOf(Document doc, Element element) {
+            if (element.OwnerViewId != null && element.OwnerViewId != ElementId.InvalidElementId)
+                return doc.GetElement(element.OwnerViewId) as View;
+            if (element is Viewport viewport && viewport.SheetId != null && viewport.SheetId != ElementId.InvalidElementId)
+                return doc.GetElement(viewport.SheetId) as View;
+            return null;
+        }
+
+        private static bool IsPrintable(View view) {
+            if (view == null || view.IsTemplate)
+                return false;
+            if (view is ViewSchedule schedule)
+                return !schedule.IsTitleblockRevisionSchedule;
+            return view.CanBePrinted;
+        }
+
+        private static bool IsModel3D(Element element) {
+            if (element is ElementType || element is View || element is CurveElement
+                || element is ReferencePlane || element is SketchPlane
+                || element is SpatialElement || element is RevitLinkInstance)
+                return false;
+            if (element.OwnerViewId != null && element.OwnerViewId != ElementId.InvalidElementId)
+                return false;
+            if (element.Category == null || element.Category.CategoryType != CategoryType.Model)
+                return false;
+            if (NonFramingCategories.Contains(AgentIds.ToValue(element.Category.Id)))
+                return false;
+            try { return element.get_BoundingBox(null) != null; }
+            catch (Exception) { return false; }
+        }
+
+        private static void TryTrimAndUpdate(JObject captured) {
+            var path = captured?["path"]?.Value<string>();
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                return;
+            try {
+                var trimmed = TryTrimWhiteBorder(path, out var w, out var h, out var isBlank);
+                if (isBlank)
+                    captured["blank"] = true;
+                if (!trimmed)
+                    return;
+                captured["width"] = w;
+                captured["height"] = h;
+                if (captured["image_base64"] != null)
+                    captured["image_base64"] = Convert.ToBase64String(File.ReadAllBytes(path));
+            }
+            catch (Exception) {
+                // Trimming is purely cosmetic; retain the untrimmed capture on any GDI+/IO failure.
+            }
+        }
+
+        // Revit's 3D FitToPage export includes unclipped extents of section-box-cut walls,
+        // leaving tall pure-white bands; trimming empty white margin keeps the preview tight.
+        internal static bool TryTrimWhiteBorder(string path, out int outW, out int outH, out bool isBlank) {
+            outW = 0;
+            outH = 0;
+            isBlank = false;
+            var temp = path + ".trim.png";
+            try {
+                System.Drawing.Rectangle crop;
+                using (var src = new Bitmap(path)) {
+                    if (!TryFindCrop(src, out crop, out isBlank))
+                        return false;
+                    using (var dst = src.Clone(crop, src.PixelFormat))
+                        dst.Save(temp, ImageFormat.Png);
+                }
+                File.Replace(temp, path, null);
+                outW = crop.Width;
+                outH = crop.Height;
+                return true;
+            }
+            finally {
+                TryDeleteFile(temp);
+            }
+        }
+
+        private static bool TryFindCrop(Bitmap bmp, out System.Drawing.Rectangle crop, out bool isBlank) {
+            var rect = new System.Drawing.Rectangle(0, 0, bmp.Width, bmp.Height);
+            var data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+            int minX = bmp.Width, minY = bmp.Height, maxX = -1, maxY = -1;
+            try {
+                var row = new byte[bmp.Width * 3];
+                for (int y = 0; y < bmp.Height; y++) {
+                    Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), row, 0, row.Length);
+                    AgentPreviewTrimMath.ScanRow(row, bmp.Width, y, ref minX, ref minY, ref maxX, ref maxY);
+                }
+            }
+            finally { bmp.UnlockBits(data); }
+            var shouldCrop = AgentPreviewTrimMath.TryComputeCrop(
+                minX, minY, maxX, maxY, bmp.Width, bmp.Height,
+                out var x, out var cy, out var cw, out var ch, out isBlank);
+            crop = shouldCrop ? new System.Drawing.Rectangle(x, cy, cw, ch) : System.Drawing.Rectangle.Empty;
+            return shouldCrop;
+        }
+
+        private static void TryDeleteFile(string path) {
+            try {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            catch (Exception) { }
+        }
+
+        private static JObject Skipped(string reason) => new JObject { ["skipped"] = reason };
+
+        private static JObject Error(string type, string message, string rollbackFailure = null) {
+            var error = new JObject { ["type"] = type, ["message"] = message };
+            if (!string.IsNullOrEmpty(rollbackFailure))
+                error["rollback_failure"] = rollbackFailure;
+            return new JObject { ["error"] = error };
+        }
+    }
+}

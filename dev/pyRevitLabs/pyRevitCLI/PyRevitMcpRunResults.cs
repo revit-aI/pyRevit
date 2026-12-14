@@ -94,6 +94,8 @@ namespace pyRevitCLI {
                 if (exports.Count > MaxChangeIds)
                     compact["exports_note"] = $"The run exported {exports.Count} files; this list stops at {MaxChangeIds}. get_run(run_id) lists them all.";
             }
+            if (run["preview_capture"] is JObject previewCapture)
+                compact["preview_capture"] = previewCapture;
 
             if (run["engine"] is JObject engine)
                 compact["engine"] = engine["implementation"] + " " + engine["python"];
