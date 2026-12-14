@@ -30,15 +30,18 @@ call, avoiding duplicate feedback.
 - All three use `anthropics/claude-code-action@v1` with
   `--model claude-opus-5-5 --effort high`.
 - To ask Claude for a re-review, comment on the PR (`OWNER`/`MEMBER`/`COLLABORATOR`):
-  - `@claude review` reviews only the commits pushed since Claude's last
-    review, using the `claude-review` commit status to find where to start.
+  - `@claude review` runs `.github/scripts/claude-review-scope.sh` to diff only the PR's
+    own files since the newest commit with a `claude-review` success status (avoiding
+    noise from base-branch merges).
   - `@claude full review` reviews the whole PR again.
 - Thermo runs the repo's skill from
   `.claude/skills/thermo-nuclear-code-quality-review` (symlinked to
-  `.agents/skills/thermo-nuclear-code-quality-review`).
+  `.agents/skills/thermo-nuclear-code-quality-review`) on a precomputed merge-base diff
+  with file writes restricted outside the checkout.
 - Security audit runs Cloudflare's `security-audit` skill pinned to
   `SKILL_SHA` in [`security-audit.yml`](workflows/security-audit.yml), using
-  the `quick` profile scoped to the merge-base diff, source inspection only.
+  the `quick` profile on a precomputed merge-base diff, source inspection only,
+  with the checkout denied for writes so target code cannot run or alter validators.
 - The Claude GitHub App reads workflows from the default branch (`master`), so
   a PR that adds or edits these workflows skips the review until merged.
 

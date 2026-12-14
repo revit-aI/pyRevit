@@ -1,11 +1,8 @@
 name: pr-title
 
-# Checks that every PR title follows Conventional Commits, matching our
-# squash-merge commit title setting (`PR_TITLE`).
 
 on:
   pull_request:
-    # edited: a fixed PR title re-runs the title check.
     types: [opened, synchronize, reopened, edited]
 
 concurrency:
@@ -20,12 +17,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      # The title reaches the shell as data through env, never as interpolated script.
       - name: Check the PR title is a Conventional Commit
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
-          # Scopes may list several components: feat(agent,cli): ...
           pattern='^(feat|fix|refactor|test|docs|chore|style|perf|ci|build)(\([a-z0-9._/,-]+\))?!?: .+'
           if [[ "$PR_TITLE" =~ $pattern ]]; then
             echo "PR title is a Conventional Commit."

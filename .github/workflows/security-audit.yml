@@ -1,18 +1,11 @@
 name: security-audit
 
-# On-demand security review: add the `security-audit` label to a PR to run
-# Cloudflare's security-audit skill as a quick audit scoped to the PR's diff
-# and get its report as a PR comment. The label is removed afterwards so
-# re-adding it runs again. Uses the primary Claude subscription, with an
-# optional second-token retry.
 
 on:
   pull_request:
     types: [labeled]
 
 env:
-  # Pinned: the skill is instructions the run follows, so a moved branch must
-  # not change what CI does. Bump deliberately after reading the upstream diff.
   SKILL_REPO: https://github.com/cloudflare/security-audit-skill.git
   SKILL_SHA: c1c8a8c1471069fb0e188eeaff69b8e8db6564a8
 
@@ -21,7 +14,6 @@ jobs:
     if: >-
       github.event.label.name == 'security-audit'
       && github.event.pull_request.head.repo.full_name == github.repository
-    # Job-level so adding an unrelated label can't cancel a running audit.
     concurrency:
       group: security-audit-${{ github.event.pull_request.number }}
       cancel-in-progress: true
@@ -33,15 +25,10 @@ jobs:
       issues: write
       id-token: write
     steps:
-      # Review the PR head itself (not GitHub's merge commit) so line numbers
-      # match the PR; full history for the merge-base diff.
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
-      # Outside the checkout: the skill requires its output directory to be
-      # outside the audited repository. Read-only so no tool can swap a
-      # validator for code that the allowed `node` rule would then run.
       - name: Fetch security-audit skill
         run: |
           git init -q "$RUNNER_TEMP/security-audit-skill"
@@ -49,8 +36,6 @@ jobs:
           git -C "$RUNNER_TEMP/security-audit-skill" checkout -q --detach FETCH_HEAD
           chmod -R a-w "$RUNNER_TEMP/security-audit-skill"
           mkdir -p "$RUNNER_TEMP/security-audit-out"
-      # Raw git is not in the audit's tool list (`git diff/log/show
-      # --output=<file>` writes anywhere), so the scope is precomputed here.
       - name: Prepare PR scope
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -62,14 +47,6 @@ jobs:
           git diff "$merge_base" HEAD > "$in/pr.diff"
           git diff --name-status "$merge_base" HEAD > "$in/pr-files.txt"
           git log --format='%H %s' "$merge_base..HEAD" > "$in/pr-log.txt"
-      # The runner has no OS-enforced sandbox, so target code must not run;
-      # the skill then keeps execution-dependent leads as needs_validation.
-      # File tools may write only the output directory, Bash may run only the
-      # skill's validators and commands with no file-output option, and the
-      # comment is posted from one fixed file. File rules must be `Edit(...)`:
-      # Claude Code ignores `Write(<path>)` rules, and `Edit` covers Write. The
-      # checkout is denied explicitly because `-p` mode may allow writes in the
-      # working directory. Permission paths need a leading `//` to be absolute.
       - id: audit
         continue-on-error: true
         uses: anthropics/claude-code-action@v1
@@ -98,8 +75,6 @@ jobs:
             link the full artifacts at ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}.
             If the audit is incomplete, record why in the comment file.
             Do not edit repository files, commit, push, approve, or request changes.
-          # Like claude-review: keep the skill's sub-agents in the foreground
-          # so the run doesn't end before they report.
           settings: &audit_settings '{"env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}}'
           claude_args: &audit_args >-
             --model claude-opus-5-5 --effort high
@@ -144,7 +119,6 @@ jobs:
             ${{ steps.fallback.outputs.execution_file || steps.audit.outputs.execution_file }}
           retention-days: 14
           if-no-files-found: ignore
-      # Publish once, after the selected subscription attempt succeeds.
       - name: Post review and verify
         env:
           GH_TOKEN: ${{ github.token }}

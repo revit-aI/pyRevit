@@ -1,9 +1,5 @@
 name: thermo-review
 
-# On-demand structural review: add the `thermo` label to a PR to run the
-# thermo-nuclear-code-quality-review skill and get its findings as a PR
-# comment. The label is removed afterwards so re-adding it runs again.
-# Uses the primary Claude subscription, with an optional second-token retry.
 
 on:
   pull_request:
@@ -14,7 +10,6 @@ jobs:
     if: >-
       github.event.label.name == 'thermo'
       && github.event.pull_request.head.repo.full_name == github.repository
-    # Job-level so adding an unrelated label can't cancel a running review.
     concurrency:
       group: thermo-review-${{ github.event.pull_request.number }}
       cancel-in-progress: true
@@ -26,19 +21,10 @@ jobs:
       issues: write
       id-token: write
     steps:
-      # Review the PR head itself (not GitHub's merge commit) so line numbers
-      # match the PR; full history for the merge-base diff the skill takes.
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
-      # Raw git is not in the review's tool list: `git diff/log/show
-      # --output=<file>` writes anywhere, and a written `.git/config` (for
-      # example `core.fsmonitor`) runs commands on the next `git status`. So
-      # the scope is precomputed here and file tools may write only the
-      # review file. File rules must be `Edit(...)` (Claude Code ignores
-      # `Write(<path>)` rules; `Edit` covers Write), and the checkout is denied
-      # explicitly. Permission paths need a leading `//` to be absolute.
       - name: Prepare PR scope
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -50,7 +36,6 @@ jobs:
           git diff "$merge_base" HEAD > "$in/pr.diff"
           git diff --name-status "$merge_base" HEAD > "$in/pr-files.txt"
           git log --format='%H %s' "$merge_base..HEAD" > "$in/pr-log.txt"
-      # The agent writes the report; only the successful attempt is posted below.
       - id: review
         continue-on-error: true
         uses: anthropics/claude-code-action@v1
@@ -100,7 +85,6 @@ jobs:
       - name: Require a successful attempt
         if: ${{ !cancelled() && steps.review.outcome != 'success' && steps.fallback.outcome != 'success' }}
         run: exit 1
-      # Publish once, after the selected subscription attempt succeeds.
       - name: Post review and verify
         env:
           GH_TOKEN: ${{ github.token }}
