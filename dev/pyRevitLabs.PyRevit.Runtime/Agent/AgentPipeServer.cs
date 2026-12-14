@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
 using System.Security.AccessControl;
@@ -24,6 +25,9 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
     /// <remarks>
     /// Invariant: the pipe DACL allows the current user and denies network logons. Since
     /// agent requests execute arbitrary code in Revit, this ACL is the access control.
+    /// When the host runs at High integrity or above (an elevated Revit), the pipe SACL also
+    /// carries a mandatory integrity label at the process's integrity level with NO_WRITE_UP and
+    /// NO_READ_UP so unelevated processes of the same user cannot open the pipe.
     /// Denying network logons deliberately refuses SSH sessions too, whose tokens carry the
     /// Network SID; Remote Desktop sessions are interactive logons and are allowed.
     /// Invariant: every instance is created natively with <c>PIPE_REJECT_REMOTE_CLIENTS</c> set, on
@@ -394,13 +398,18 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         /// and its owner's access list, not <see cref="BuildPipeSecurity"/>, would guard the host.
         /// </remarks>
         private NamedPipeServerStream CreatePipe(bool firstInstance) {
-            return CreatePipeNative(BuildPipeSecurity(), firstInstance);
+            return CreatePipeNative(BuildPipeSecurityDescriptor(), firstInstance);
         }
 
         private const uint PipeAccessDuplex = 0x3;
         private const uint FileFlagFirstPipeInstance = 0x80000;
         private const uint FileFlagOverlapped = 0x40000000;
         private const uint PipeRejectRemoteClients = 0x8;
+        private const int TokenIntegrityLevelClass = 25;
+        private const uint SddlRevision1 = 1;
+        private const uint HighMandatoryRid = 0x3000;
+        private const string MandatoryLabelPrefix = "S-1-16-";
+        private const string HighMandatorySid = "S-1-16-12288";
 
         [StructLayout(LayoutKind.Sequential)]
         private struct SecurityAttributes {
@@ -414,8 +423,21 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             string name, uint openMode, uint pipeMode, uint maxInstances,
             uint outBufferSize, uint inBufferSize, uint defaultTimeout, ref SecurityAttributes securityAttributes);
 
-        private NamedPipeServerStream CreatePipeNative(PipeSecurity security, bool firstInstance) {
-            var descriptor = GCHandle.Alloc(security.GetSecurityDescriptorBinaryForm(), GCHandleType.Pinned);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool GetTokenInformation(
+            IntPtr tokenHandle, int tokenInformationClass, IntPtr tokenInformation,
+            int tokenInformationLength, out int returnLength);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(
+            string stringSecurityDescriptor, uint stringSdRevision,
+            out IntPtr securityDescriptor, out uint securityDescriptorSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr LocalFree(IntPtr handle);
+
+        private NamedPipeServerStream CreatePipeNative(byte[] securityDescriptor, bool firstInstance) {
+            var descriptor = GCHandle.Alloc(securityDescriptor, GCHandleType.Pinned);
             try {
                 var attributes = new SecurityAttributes {
                     Length = Marshal.SizeOf(typeof(SecurityAttributes)),
@@ -432,11 +454,73 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             }
         }
 
+        private static byte[] BuildPipeSecurityDescriptor() {
+            var daclSddl = BuildPipeSecurity().GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+            var sddl = BuildPipeSecuritySddl(daclSddl, ReadElevatedIntegritySid());
+            return ConvertSddlToBinary(sddl);
+        }
+
+        internal static string BuildPipeSecuritySddl(string daclSddl, string mandatoryIntegritySid) {
+            if (string.IsNullOrEmpty(mandatoryIntegritySid))
+                return daclSddl;
+            return daclSddl + "S:(ML;;NWNR;;;" + mandatoryIntegritySid + ")";
+        }
+
+        internal static byte[] ConvertSddlToBinary(string sddl) {
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptor(sddl, SddlRevision1, out var ptr, out var size))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            try {
+                var bytes = new byte[size];
+                Marshal.Copy(ptr, bytes, 0, (int)size);
+                return bytes;
+            }
+            finally {
+                LocalFree(ptr);
+            }
+        }
+
+        internal static string TryParseHighIntegritySid(string sidValue) {
+            if (string.IsNullOrEmpty(sidValue) || !sidValue.StartsWith(MandatoryLabelPrefix, StringComparison.Ordinal))
+                return null;
+            var ridText = sidValue.Substring(MandatoryLabelPrefix.Length);
+            if (!uint.TryParse(ridText, NumberStyles.None, CultureInfo.InvariantCulture, out var rid) || rid < HighMandatoryRid)
+                return null;
+            return sidValue;
+        }
+
+        private static string ReadElevatedIntegritySid() {
+            using (var identity = WindowsIdentity.GetCurrent()) {
+                var sid = ReadTokenIntegritySid(identity.Token);
+                if (sid != null)
+                    return TryParseHighIntegritySid(sid);
+                return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)
+                    ? HighMandatorySid
+                    : null;
+            }
+        }
+
+        private static string ReadTokenIntegritySid(IntPtr token) {
+            GetTokenInformation(token, TokenIntegrityLevelClass, IntPtr.Zero, 0, out var length);
+            if (length <= 0)
+                return null;
+            var buffer = Marshal.AllocHGlobal(length);
+            try {
+                if (!GetTokenInformation(token, TokenIntegrityLevelClass, buffer, length, out _))
+                    return null;
+                var sidPtr = Marshal.ReadIntPtr(buffer);
+                return sidPtr == IntPtr.Zero ? null : new SecurityIdentifier(sidPtr).Value;
+            }
+            finally {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
         private static PipeSecurity BuildPipeSecurity() {
             var security = new PipeSecurity();
-            var currentUser = WindowsIdentity.GetCurrent().User;
-            security.AddAccessRule(
-                new PipeAccessRule(currentUser, PipeAccessRights.FullControl, AccessControlType.Allow));
+            using (var identity = WindowsIdentity.GetCurrent()) {
+                security.AddAccessRule(
+                    new PipeAccessRule(identity.User, PipeAccessRights.FullControl, AccessControlType.Allow));
+            }
             security.AddAccessRule(
                 new PipeAccessRule(
                     new SecurityIdentifier(WellKnownSidType.NetworkSid, null),

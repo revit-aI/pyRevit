@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.IO.Pipes;
+using System.Security.AccessControl;
 using System.Text;
 using System.Threading;
 
@@ -26,6 +27,50 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
             Assert.Equal(TimeSpan.FromSeconds(16), AgentPipeServer.CreateRetryDelay(6, first));
             Assert.Equal(TimeSpan.FromSeconds(30), AgentPipeServer.CreateRetryDelay(7, first));
             Assert.Equal(TimeSpan.FromSeconds(30), AgentPipeServer.CreateRetryDelay(9, first));
+        }
+
+        /// <summary>Only High integrity (0x3000) and above add a mandatory integrity label to the pipe.</summary>
+        [Theory]
+        [Trait("Level", "Unit")]
+        [InlineData(null, null)]
+        [InlineData("", null)]
+        [InlineData("S-1-16-0", null)]
+        [InlineData("S-1-16-4096", null)]
+        [InlineData("S-1-16-8192", null)]
+        [InlineData("S-1-5-32-544", null)]
+        [InlineData("S-1-16-12288", "S-1-16-12288")]
+        [InlineData("S-1-16-16384", "S-1-16-16384")]
+        public void HighOrHigherIntegritySidsAreKeptForThePipeLabel(string input, string expected) {
+            Assert.Equal(expected, AgentPipeServer.TryParseHighIntegritySid(input));
+        }
+
+        /// <summary>An elevated host appends a NO_WRITE_UP/NO_READ_UP mandatory label SACL to the pipe DACL.</summary>
+        [Fact]
+        [Trait("Level", "Unit")]
+        public void PipeSecuritySddlAddsMandatoryLabelOnlyWhenElevated() {
+            const string dacl = "D:(D;;FA;;;NU)(A;;FA;;;S-1-5-21-1-2-3-1000)";
+
+            Assert.Equal(dacl, AgentPipeServer.BuildPipeSecuritySddl(dacl, null));
+            Assert.Equal(
+                dacl + "S:(ML;;NWNR;;;S-1-16-12288)",
+                AgentPipeServer.BuildPipeSecuritySddl(dacl, "S-1-16-12288"));
+        }
+
+        /// <summary>The SDDL with a High mandatory label converts to a valid security descriptor carrying both DACL and SACL.</summary>
+        [Fact]
+        [Trait("Level", "Integration")]
+        public void ElevatedPipeSddlProducesSecurityDescriptorWithMandatoryLabel() {
+            var sddl = AgentPipeServer.BuildPipeSecuritySddl(
+                "D:(D;;FA;;;NU)(A;;FA;;;S-1-5-32-544)",
+                "S-1-16-12288");
+
+            var bytes = AgentPipeServer.ConvertSddlToBinary(sddl);
+            var parsed = new RawSecurityDescriptor(bytes, 0);
+
+            Assert.NotNull(parsed.DiscretionaryAcl);
+            Assert.Equal(2, parsed.DiscretionaryAcl.Count);
+            Assert.NotNull(parsed.SystemAcl);
+            Assert.Single(parsed.SystemAcl);
         }
 
         /// <summary>A server that can never create its pipe stops and says so, so the host stops advertising it (#3949).</summary>

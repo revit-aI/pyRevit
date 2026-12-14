@@ -50,7 +50,7 @@ refuses to send a request unless the registered name has that form or the nonce-
 `pyrevit-agent-<pid>`, the process serving the pipe is
 the Revit recorded in the instance file, and that process runs as the current user (compared by
 user SID). A process whose owner can't be read is
-refused with its own message. The host never runs elevated. This keeps a request from reaching a pipe
+refused with its own message. When Revit runs elevated, the pipe carries a mandatory integrity label at the process's integrity level so unelevated processes of the same user cannot connect to it. This keeps a request from reaching a pipe
 another local process created while the host was down. It does not stop a process of the same
 user, which is inside the trust boundary above.
 

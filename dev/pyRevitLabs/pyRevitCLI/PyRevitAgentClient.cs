@@ -424,9 +424,10 @@ namespace pyRevitCLI {
         /// The user SID of a process's token, or null when the process or its token can't be opened.
         /// </summary>
         /// <remarks>
-        /// Compared by user SID, so an elevated Revit of the same user matches. Whether a
-        /// non-elevated client can open an elevated process's token is unverified; if it can't, the
-        /// result is null and the call is refused. The host never runs elevated.
+        /// Compared by user SID, so an elevated Revit of the same user matches when an elevated
+        /// client connects. Unelevated clients are refused by the pipe's mandatory integrity label
+        /// before this check runs; if a process's token still cannot be opened, the result is null
+        /// and the call is refused.
         /// </remarks>
         private static SecurityIdentifier ReadProcessOwner(int processId) {
             var process = OpenProcess(ProcessQueryLimitedInformation, false, processId);

@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Security.Principal;
 using System.Text;
 
 using Autodesk.Revit.UI;
@@ -29,8 +28,9 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
     /// scripts run with the user's full rights; the pipe ACL is the only access control.
     /// An administrator pin in <c>[agent.admin]</c> of the machine config overrides the user's
     /// <c>enabled</c> value in either direction.
-    /// Important: the host never starts in an elevated Revit. The pipe ACL admits any process of
-    /// the user, including unelevated ones, which would let them run code as administrator.
+    /// Important: when Revit runs elevated, the pipe carries a mandatory integrity label matching
+    /// this process's integrity level (see <see cref="AgentPipeServer"/>), so unelevated processes
+    /// of the same user cannot connect and run code as administrator.
     /// </remarks>
     public static class AgentHost {
         private static readonly Logger logger = LogManager.GetCurrentClassLogger();
@@ -325,11 +325,6 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
 
             AgentWindows.RememberMainWindow(uiApp.MainWindowHandle);
             engineWarmUp.Reset();
-            if (IsElevated()) {
-                Stop();
-                logger.Warn("pyRevit agent host not started: Revit is running as administrator.");
-                return;
-            }
 
             AgentSessions.Configure(uiApp, ReadSessionStart());
             AgentRecorder.Configure(ReadRecordingStart());
@@ -403,11 +398,6 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 DeleteInstanceFile();
             }
             StateChanged?.Invoke();
-        }
-
-        private static bool IsElevated() {
-            using (var identity = WindowsIdentity.GetCurrent())
-                return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
         }
 
         private static void WriteInstanceFile(UIApplication uiApp) {
