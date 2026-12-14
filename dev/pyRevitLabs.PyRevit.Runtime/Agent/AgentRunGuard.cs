@@ -50,6 +50,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         private readonly Application app;
         private readonly Document doc;
         private readonly AgentChangeSet changes = new AgentChangeSet();
+        private readonly AgentChangeSet captureChanges = new AgentChangeSet();
         private readonly JArray failures = new JArray();
         private readonly JArray blocked = new JArray();
         private readonly List<AgentOtherDocument> others = new List<AgentOtherDocument>();
@@ -61,6 +62,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         private bool assimilationRequested;
         private bool documentEventsArmed;
         private bool captureSuspended;
+        private AgentExportFolder captureExportFolder;
         private AgentDialogCapture dialogCapture;
         private readonly AgentExportFolder exportFolder;
 
@@ -206,12 +208,19 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         }
 
         /// <summary>
-        /// Temporarily pauses change recording and export blocking while host-controlled preview
-        /// capture runs inside the open dry-run transaction group.
+        /// Temporarily routes watched-document changes into a separate capture change set, skips
+        /// recording watched-document capture failures, and permits synchronous exports into
+        /// <paramref name="captureDir"/> while host-controlled preview capture runs inside the open
+        /// dry-run transaction group.
         /// </summary>
-        public IDisposable SuspendForCapture() {
+        public IDisposable SuspendForCapture(string captureDir = null) {
+            captureExportFolder = string.IsNullOrEmpty(captureDir) ? null : new AgentExportFolder(captureDir);
             captureSuspended = true;
             return new CaptureSuspension(this);
+        }
+
+        public void MarkCaptureRollbackFailed(string reason) {
+            FailRollback(reason);
         }
 
         private sealed class CaptureSuspension : IDisposable {
@@ -221,6 +230,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 if (owner == null)
                     return;
                 owner.captureSuspended = false;
+                owner.captureExportFolder = null;
                 owner = null;
             }
         }
@@ -240,16 +250,20 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                     var status = group.RollBack();
                     if (status != TransactionStatus.RolledBack)
                         FailRollback($"Revit returned {status} when rolling back the run's transaction group.");
-                    else if (changes.LeavesTracesAfterRollback(doc))
+                    else if (HasTracesAfterRollback())
                         FailRollback(TracesAfterRollback);
                 }
-                else if (group != null && !assimilationRequested && changes.LeavesTracesAfterRollback(doc))
+                else if (group != null && !assimilationRequested && HasTracesAfterRollback())
                     FailRollback(TracesAfterRollback);
             }
             catch (Exception ex) {
                 FailRollback("Revit refused to roll back the run's transaction group: " + ex.Message);
                 throw;
             }
+        }
+
+        private bool HasTracesAfterRollback() {
+            return changes.LeavesTracesAfterRollback(doc) || captureChanges.LeavesTracesAfterRollback(doc);
         }
 
         private const string TracesAfterRollback =
@@ -354,11 +368,9 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         }
 
         private void OnDocumentChanged(object sender, DocumentChangedEventArgs e) {
-            if (captureSuspended)
-                return;
             var changed = e.GetDocument();
             if (IsWatchedDocument(changed))
-                changes.Record(e);
+                (captureSuspended ? captureChanges : changes).Record(e);
             else if (changed != null)
                 TrackOther(changed).Changes.Record(e);
         }
@@ -378,33 +390,42 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             if (failing == null || failing.IsLinked)
                 return;
 
+            var record = !(captureSuspended && IsWatchedDocument(failing));
+            var hasErrors = HandleFailureMessages(accessor, failing, record);
+            if (hasErrors && record)
+                ErrorRollbacks++;
+
+            e.SetProcessingResult(
+                hasErrors ? FailureProcessingResult.ProceedWithRollBack : FailureProcessingResult.Continue);
+        }
+
+        private bool HandleFailureMessages(FailuresAccessor accessor, Document failing, bool record) {
             var hasErrors = false;
             foreach (var message in accessor.GetFailureMessages()) {
                 var severity = message.GetSeverity();
-                if (failures.Count < MaxRecordedEntries) {
-                    failures.Add(new JObject {
-                        ["severity"] = severity.ToString(),
-                        ["description"] = message.GetDescriptionText(),
-                        ["element_ids"] = new JArray(message.GetFailingElementIds().Select(AgentIds.ToValue)),
-                        ["transaction"] = accessor.GetTransactionName(),
-                        ["document"] = failing.Title,
-                    });
-                }
+                if (record && failures.Count < MaxRecordedEntries)
+                    RecordFailure(accessor, failing, message, severity);
 
                 if (severity == FailureSeverity.Warning)
                     accessor.DeleteWarning(message);
                 else {
                     hasErrors = true;
-                    if (FirstErrorDescription == null)
+                    if (record && FirstErrorDescription == null)
                         FirstErrorDescription = message.GetDescriptionText();
                 }
             }
+            return hasErrors;
+        }
 
-            if (hasErrors)
-                ErrorRollbacks++;
-
-            e.SetProcessingResult(
-                hasErrors ? FailureProcessingResult.ProceedWithRollBack : FailureProcessingResult.Continue);
+        private void RecordFailure(
+            FailuresAccessor accessor, Document failing, FailureMessage message, FailureSeverity severity) {
+            failures.Add(new JObject {
+                ["severity"] = severity.ToString(),
+                ["description"] = message.GetDescriptionText(),
+                ["element_ids"] = new JArray(message.GetFailingElementIds().Select(AgentIds.ToValue)),
+                ["transaction"] = accessor.GetTransactionName(),
+                ["document"] = failing.Title,
+            });
         }
 
         private void OnDocumentCreated(object sender, DocumentCreatedEventArgs e) {
@@ -442,9 +463,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         }
 
         private void OnFileExporting(object sender, FileExportingEventArgs e) {
-            if (captureSuspended)
-                return;
-            var insideExportFolder = exportFolder != null && exportFolder.Contains(e.Path);
+            var insideExportFolder = IsAllowedExportPath(e.Path);
             if (IsBackgroundExport(e)) {
                 var entry = Block(e, null, "background_export", e.Path);
                 if (entry != null && !insideExportFolder)
@@ -454,6 +473,12 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             if (insideExportFolder)
                 return;
             Block(e, null, "file_export", e.Path);
+        }
+
+        private bool IsAllowedExportPath(string path) {
+            if (exportFolder != null && exportFolder.Contains(path))
+                return true;
+            return captureSuspended && captureExportFolder != null && captureExportFolder.Contains(path);
         }
 
         /// <remarks>

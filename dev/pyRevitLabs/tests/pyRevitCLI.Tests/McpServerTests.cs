@@ -886,6 +886,42 @@ public partial class McpServerTests : IDisposable {
     }
 
     [Fact]
+    public void RunModifyForwardsPreviewCaptureAndLiftsItsImageBlock() {
+        JObject sentParams = null;
+        host.Handler = request => {
+            sentParams = (JObject)request["params"];
+            return FakeAgentHost.Result(request, new JObject {
+                ["status"] = "ok",
+                ["run_id"] = "dry-1",
+                ["mode"] = "dry_run",
+                ["decision"] = "rolled_back",
+                ["elapsed_ms"] = 50,
+                ["preview_capture"] = new JObject {
+                    ["image_base64"] = "QUJD",
+                    ["path"] = "C:\\captures\\preview.png",
+                    ["view"] = "3d",
+                },
+            });
+        };
+
+        var response = Single(ToolCall(1, "run_modify", new JObject {
+            ["document"] = "doc-1",
+            ["script"] = "pass",
+            ["title"] = "Preview change",
+            ["dry_run"] = true,
+            ["preview_capture"] = new JObject { ["width"] = 960 },
+        }));
+
+        Assert.Equal(960, sentParams["preview_capture"].Value<int>("width"));
+        var content = (JArray)response["result"]["content"];
+        Assert.Equal("image", content[0].Value<string>("type"));
+        Assert.Equal("QUJD", content[0].Value<string>("data"));
+        Assert.DoesNotContain("QUJD", content[1].Value<string>("text"));
+        Assert.Contains("preview.png", content[1].Value<string>("text"));
+        Assert.False(IsError(response));
+    }
+
+    [Fact]
     public void TheRevitArgumentSelectsTheHost() {
         host.Handler = request => FakeAgentHost.Result(request, new JObject { ["picked"] = true });
 

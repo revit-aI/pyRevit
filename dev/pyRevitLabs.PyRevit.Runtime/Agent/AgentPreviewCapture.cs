@@ -15,40 +15,72 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
     /// <summary>
     /// Captures a preview PNG during a <c>dry_run</c> while the run's transaction group is still
     /// open, before <see cref="AgentRunGuard.RollBack"/> reverts the model. Best-effort: capture
-    /// failures are returned under <c>preview_capture.error</c> and never fail the dry run.
+    /// failures are returned under <c>preview_capture.error</c> and never fail the dry run unless
+    /// rollback of the temporary capture group fails.
     /// </summary>
     internal static class AgentPreviewCapture {
         private static readonly HashSet<long> NonFramingCategories = new HashSet<long> {
             (long)BuiltInCategory.OST_StairsRailingBaluster,
-            (long)BuiltInCategory.OST_SketchLines,
-            (long)BuiltInCategory.OST_Lines,
-            (long)BuiltInCategory.OST_CLines,
-            (long)BuiltInCategory.OST_StairsPaths,
             (long)BuiltInCategory.OST_RailingRailPathExtensionLines,
+            (long)BuiltInCategory.OST_VolumeOfInterest,
         };
 
         public static JObject Capture(
             UIApplication app, Document doc, AgentRunGuard guard, AgentPreviewCaptureOptions options) {
-            if (doc == null || !guard.HasOpenGroup)
+            if (doc == null)
                 return Skipped("no_active_document");
+            if (doc.IsReadOnly)
+                return Skipped("document_read_only");
+            if (!guard.HasOpenGroup)
+                return Skipped("no_open_group");
             try {
-                var captureParams = BuildCaptureParams(app, doc, guard, options, out var skipReason);
-                if (skipReason != null)
-                    return Skipped(skipReason);
-                var request = AgentCapture.Parse(captureParams);
-                JObject captured;
-                using (guard.SuspendForCapture())
-                    captured = (JObject)AgentCapture.Capture(app, doc, request);
-                if (string.Equals(request.View, "3d", StringComparison.OrdinalIgnoreCase))
-                    TrimTemporary3dPadding(captured);
-                return captured;
+                return RunCapture(app, doc, guard, options);
             }
             catch (AgentException ex) {
-                return Error(ex.Code, ex.Message);
+                return HandleAgentException(guard, ex);
             }
             catch (Exception ex) {
-                return Error("preview_capture_failed", ex.Message);
+                return HandleUnexpectedException(guard, ex);
             }
+        }
+
+        private static JObject RunCapture(
+            UIApplication app, Document doc, AgentRunGuard guard, AgentPreviewCaptureOptions options) {
+            var captureParams = BuildCaptureParams(app, doc, guard, options, out var skipReason);
+            if (skipReason != null)
+                return Skipped(skipReason);
+            var request = AgentCapture.Parse(captureParams);
+            var captureDir = AgentPaths.CapturesDir;
+            Directory.CreateDirectory(captureDir);
+            JObject captured;
+            using (guard.SuspendForCapture(captureDir))
+                captured = (JObject)AgentCapture.Capture(app, doc, request);
+            if (ShouldTrim3dPadding(request))
+                TryTrimAndUpdate(captured);
+            return captured;
+        }
+
+        private static JObject HandleAgentException(AgentRunGuard guard, AgentException ex) {
+            var rollbackFailure = ex.Code == "rollback_incomplete"
+                ? ex.Message
+                : ex.Details?["rollback_failure"]?.Value<string>();
+            if (!string.IsNullOrEmpty(rollbackFailure))
+                guard.MarkCaptureRollbackFailed(rollbackFailure);
+            return Error(ex.Code, ex.Message, ex.Code == "rollback_incomplete" ? null : rollbackFailure);
+        }
+
+        private static JObject HandleUnexpectedException(AgentRunGuard guard, Exception ex) {
+            var rollbackFailure = AgentCaptureGroup.RollbackFailureOf(ex);
+            if (!string.IsNullOrEmpty(rollbackFailure))
+                guard.MarkCaptureRollbackFailed(rollbackFailure);
+            return Error("preview_capture_failed", ex.Message, rollbackFailure);
+        }
+
+        private static bool ShouldTrim3dPadding(AgentCapture.Request request) {
+            return request.Mode == "export"
+                && string.Equals(request.View, "3d", StringComparison.OrdinalIgnoreCase)
+                && request.Eye == null
+                && request.Section == null;
         }
 
         private static JObject BuildCaptureParams(
@@ -56,7 +88,9 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             skipReason = null;
             if (options.IsAuto)
                 return BuildAutoParams(app, doc, guard, options, out skipReason);
-            var changedIds = options.UseChangedElements ? ChangedModelIds(doc, guard.Changes) : null;
+            var changedIds = options.UseChangedElements
+                ? AgentPreviewCaptureOptions.ModelIdsToFrame(DescribeChanged(doc, guard.Changes))
+                : null;
             if (options.UseChangedElements && string.Equals(options.View, "3d", StringComparison.OrdinalIgnoreCase)
                 && (changedIds == null || changedIds.Count == 0)) {
                 skipReason = "no_3d_elements";
@@ -84,10 +118,11 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             var addedSet = new HashSet<ElementId>(changes.Added);
             var list = new List<PreviewElementInfo>();
             foreach (var id in changes.Touched) {
+                if (list.Count >= AgentPreviewCaptureOptions.MaxElements)
+                    break;
                 var element = doc.GetElement(id);
-                if (element == null)
-                    continue;
-                list.Add(DescribeElement(doc, element, addedSet.Contains(id)));
+                if (element != null)
+                    list.Add(DescribeElement(doc, element, addedSet.Contains(id)));
             }
             return list;
         }
@@ -114,27 +149,18 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             return null;
         }
 
-        private static List<long> ChangedModelIds(Document doc, AgentChangeSet changes) {
-            var added = ModelIdsFrom(doc, changes.Added);
-            return added.Count > 0 ? added : ModelIdsFrom(doc, changes.Touched);
-        }
-
-        private static List<long> ModelIdsFrom(Document doc, IEnumerable<ElementId> ids) {
-            return ids
-                .Select(doc.GetElement)
-                .Where(e => e != null && IsModel3D(e))
-                .Select(e => AgentIds.ToValue(e.Id))
-                .Distinct()
-                .ToList();
-        }
-
         private static bool IsPrintable(View view) {
-            return view != null && !view.IsTemplate && (view is ViewSchedule || view.CanBePrinted);
+            if (view == null || view.IsTemplate)
+                return false;
+            if (view is ViewSchedule schedule)
+                return !schedule.IsTitleblockRevisionSchedule;
+            return view.CanBePrinted;
         }
 
         private static bool IsModel3D(Element element) {
             if (element is ElementType || element is View || element is CurveElement
-                || element is ReferencePlane || element is SketchPlane)
+                || element is ReferencePlane || element is SketchPlane
+                || element is SpatialElement || element is RevitLinkInstance)
                 return false;
             if (element.OwnerViewId != null && element.OwnerViewId != ElementId.InvalidElementId)
                 return false;
@@ -146,85 +172,85 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             catch (Exception) { return false; }
         }
 
-        private static void TrimTemporary3dPadding(JObject captured) {
+        private static void TryTrimAndUpdate(JObject captured) {
             var path = captured?["path"]?.Value<string>();
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
                 return;
-            if (!TryTrimWhiteBorder(path, out var w, out var h))
-                return;
-            captured["width"] = w;
-            captured["height"] = h;
-            if (captured["image_base64"] != null)
-                captured["image_base64"] = Convert.ToBase64String(File.ReadAllBytes(path));
+            try {
+                var trimmed = TryTrimWhiteBorder(path, out var w, out var h, out var isBlank);
+                if (isBlank)
+                    captured["blank"] = true;
+                if (!trimmed)
+                    return;
+                captured["width"] = w;
+                captured["height"] = h;
+                if (captured["image_base64"] != null)
+                    captured["image_base64"] = Convert.ToBase64String(File.ReadAllBytes(path));
+            }
+            catch (Exception) {
+                // Trimming is purely cosmetic; retain the untrimmed capture on any GDI+/IO failure.
+            }
         }
 
         // Revit's 3D FitToPage export includes unclipped extents of section-box-cut walls,
         // leaving tall pure-white bands; trimming empty white margin keeps the preview tight.
-        internal static bool TryTrimWhiteBorder(string path, out int outW, out int outH) {
+        internal static bool TryTrimWhiteBorder(string path, out int outW, out int outH, out bool isBlank) {
             outW = 0;
             outH = 0;
-            System.Drawing.Rectangle crop;
-            using (var src = new Bitmap(path)) {
-                var bounds = FindNonWhiteBounds(src);
-                if (bounds.IsEmpty)
-                    return false;
-                crop = PadBounds(bounds, src.Width, src.Height);
-                if (crop.Width >= src.Width * 0.85 && crop.Height >= src.Height * 0.85)
-                    return false;
-                var temp = path + ".trim.png";
-                using (var dst = src.Clone(crop, src.PixelFormat))
-                    dst.Save(temp, ImageFormat.Png);
+            isBlank = false;
+            var temp = path + ".trim.png";
+            try {
+                System.Drawing.Rectangle crop;
+                using (var src = new Bitmap(path)) {
+                    if (!TryFindCrop(src, out crop, out isBlank))
+                        return false;
+                    using (var dst = src.Clone(crop, src.PixelFormat))
+                        dst.Save(temp, ImageFormat.Png);
+                }
+                File.Replace(temp, path, null);
+                outW = crop.Width;
+                outH = crop.Height;
+                return true;
             }
-            File.Delete(path);
-            File.Move(path + ".trim.png", path);
-            outW = crop.Width;
-            outH = crop.Height;
-            return true;
+            finally {
+                TryDeleteFile(temp);
+            }
         }
 
-        private static System.Drawing.Rectangle FindNonWhiteBounds(Bitmap bmp) {
+        private static bool TryFindCrop(Bitmap bmp, out System.Drawing.Rectangle crop, out bool isBlank) {
             var rect = new System.Drawing.Rectangle(0, 0, bmp.Width, bmp.Height);
             var data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+            int minX = bmp.Width, minY = bmp.Height, maxX = -1, maxY = -1;
             try {
-                int stride = Math.Abs(data.Stride);
-                var buf = new byte[stride * bmp.Height];
-                Marshal.Copy(data.Scan0, buf, 0, buf.Length);
-                return ScanBounds(buf, stride, bmp.Width, bmp.Height);
-            }
-            finally { bmp.UnlockBits(data); }
-        }
-
-        private static System.Drawing.Rectangle ScanBounds(byte[] buf, int stride, int w, int h) {
-            int minX = w, minY = h, maxX = -1, maxY = -1;
-            for (int y = 0; y < h; y++) {
-                int row = y * stride;
-                for (int x = 0; x < w; x++) {
-                    int i = row + x * 3;
-                    if (buf[i] < 250 || buf[i + 1] < 250 || buf[i + 2] < 250) {
-                        if (x < minX) minX = x;
-                        if (x > maxX) maxX = x;
-                        if (y < minY) minY = y;
-                        if (y > maxY) maxY = y;
-                    }
+                var row = new byte[bmp.Width * 3];
+                for (int y = 0; y < bmp.Height; y++) {
+                    Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), row, 0, row.Length);
+                    AgentPreviewTrimMath.ScanRow(row, bmp.Width, y, ref minX, ref minY, ref maxX, ref maxY);
                 }
             }
-            return maxX < minX ? System.Drawing.Rectangle.Empty
-                : new System.Drawing.Rectangle(minX, minY, maxX - minX + 1, maxY - minY + 1);
+            finally { bmp.UnlockBits(data); }
+            var shouldCrop = AgentPreviewTrimMath.TryComputeCrop(
+                minX, minY, maxX, maxY, bmp.Width, bmp.Height,
+                out var x, out var cy, out var cw, out var ch, out isBlank);
+            crop = shouldCrop ? new System.Drawing.Rectangle(x, cy, cw, ch) : System.Drawing.Rectangle.Empty;
+            return shouldCrop;
         }
 
-        private static System.Drawing.Rectangle PadBounds(System.Drawing.Rectangle b, int w, int h) {
-            int pad = Math.Max(16, (int)(Math.Max(b.Width, b.Height) * 0.04));
-            int x0 = Math.Max(0, b.Left - pad);
-            int y0 = Math.Max(0, b.Top - pad);
-            int x1 = Math.Min(w, b.Right + pad);
-            int y1 = Math.Min(h, b.Bottom + pad);
-            return new System.Drawing.Rectangle(x0, y0, x1 - x0, y1 - y0);
+        private static void TryDeleteFile(string path) {
+            try {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            catch (Exception) { }
         }
 
         private static JObject Skipped(string reason) => new JObject { ["skipped"] = reason };
 
-        private static JObject Error(string type, string message) => new JObject {
-            ["error"] = new JObject { ["type"] = type, ["message"] = message },
-        };
+        private static JObject Error(string type, string message, string rollbackFailure = null) {
+            var error = new JObject { ["type"] = type, ["message"] = message };
+            if (!string.IsNullOrEmpty(rollbackFailure))
+                error["rollback_failure"] = rollbackFailure;
+            return new JObject { ["error"] = error };
+        }
     }
 }

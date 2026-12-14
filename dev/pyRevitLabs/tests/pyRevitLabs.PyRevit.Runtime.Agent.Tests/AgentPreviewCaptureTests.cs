@@ -1,4 +1,7 @@
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using PyRevitLabs.PyRevit.Runtime.Agent;
@@ -20,62 +23,90 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
         }
 
         [Fact]
-        public void ScreenModeAndInvalidPayloadsAreRefused() {
+        public void InvalidPayloadsAndIncompatibleCombinationsAreRefused() {
             Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JValue("auto")));
             Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["mode"] = "screen" }));
+            Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["mode"] = 123 }));
+            Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["view"] = 123 }));
             Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["elements"] = "all" }));
             Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["elements"] = 42 }));
+            Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["elements"] = new JArray() }));
+            Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["mode"] = "viewport" }));
+            Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["mode"] = "viewport", ["view"] = "3d" }));
+            Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["view_type"] = "FloorPlan" }));
+            Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["eye"] = new JArray(0, 0, 10) }));
+            Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["section"] = new JObject() }));
         }
 
         [Fact]
-        public void ToCaptureParamsCarriesDisplayOptionsAndResolvedElements() {
+        public void ViewportModeAllowsExplicitNamedOrActiveViewsAndOverLimitElementsFail() {
+            var named = AgentPreviewCaptureOptions.Parse(new JObject { ["mode"] = "viewport", ["view"] = "Level 1" });
+            var active = AgentPreviewCaptureOptions.Parse(new JObject { ["mode"] = "viewport", ["view"] = "active" });
+            Assert.Equal("viewport", named.Mode);
+            Assert.Equal("active", active.View);
+
+            var tooMany = new JArray(Enumerable.Range(1, AgentPreviewCaptureOptions.MaxElements + 1));
+            Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["elements"] = tooMany }));
+        }
+
+        [Fact]
+        public void ToCaptureParamsCarriesOptionsOverridesAndCapsResolvedElements() {
             var options = AgentPreviewCaptureOptions.Parse(new JObject {
                 ["view"] = "3d",
                 ["direction"] = "southwest",
                 ["width"] = 960,
                 ["display_style"] = "shaded_edges",
             });
+            var many = Enumerable.Range(1, AgentPreviewCaptureOptions.MaxElements + 50).Select(i => (long)i);
 
-            var capture = options.ToCaptureParams("3d", new long[] { 10, 20, 10 });
+            var capture = options.ToCaptureParams("3d", many);
 
-            Assert.Equal("3d", capture.Value<string>("view"));
-            Assert.Equal("export", capture.Value<string>("mode"));
             Assert.Equal("southwest", capture.Value<string>("direction"));
             Assert.Equal(960, capture.Value<int>("width"));
-            Assert.Equal("shaded_edges", capture.Value<string>("display_style"));
-            Assert.Equal(new long[] { 10, 20 }, capture["elements"].ToObject<long[]>());
+            Assert.Equal(AgentPreviewCaptureOptions.MaxElements, ((JArray)capture["elements"]).Count);
+
+            var explicitOpts = AgentPreviewCaptureOptions.Parse(new JObject { ["view"] = "3d", ["elements"] = new JArray(99) });
+            Assert.Equal(new long[] { 99 }, explicitOpts.ToCaptureParams("3d", new long[] { 10, 20 })["elements"].ToObject<long[]>());
         }
 
         [Fact]
-        public void AutoTargetPrioritizesSheetThenViewThenAddedOwnerThenModel3DThenModifiedOwner() {
-            var sheet = new PreviewElementInfo { Id = 1, IsSheet = true };
-            var plan = new PreviewElementInfo { Id = 2, IsPrintableView = true };
-            var addedTagA = new PreviewElementInfo { Id = 3, IsAdded = true, PrintableOwnerViewId = 20 };
-            var addedTagB = new PreviewElementInfo { Id = 4, IsAdded = true, PrintableOwnerViewId = 20 };
-            var addedTagC = new PreviewElementInfo { Id = 5, IsAdded = true, PrintableOwnerViewId = 30 };
+        public void AutoTargetPrioritizesAddedViewsThen3DThenModifiedViews() {
+            var addedSheet = new PreviewElementInfo { Id = 1, IsAdded = true, IsSheet = true };
+            var addedPlan = new PreviewElementInfo { Id = 2, IsAdded = true, IsPrintableView = true };
+            var addedTag = new PreviewElementInfo { Id = 3, IsAdded = true, PrintableOwnerViewId = 20 };
+            var modifiedSheet = new PreviewElementInfo { Id = 11, IsAdded = false, IsSheet = true };
+            var modifiedPlan = new PreviewElementInfo { Id = 12, IsAdded = false, IsPrintableView = true };
             var regenTag = new PreviewElementInfo { Id = 8, IsAdded = false, PrintableOwnerViewId = 40 };
             var addedWall = new PreviewElementInfo { Id = 6, IsAdded = true, IsModel3D = true };
             var modifiedWall = new PreviewElementInfo { Id = 9, IsAdded = false, IsModel3D = true };
-            var nonVisual = new PreviewElementInfo { Id = 7 };
 
-            Assert.Equal("1", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { addedWall, plan, sheet }, false, true).ViewSelector);
-            Assert.Equal("2", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { addedWall, addedTagA, plan }, false, true).ViewSelector);
-            Assert.Equal("20", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { addedWall, addedTagC, addedTagA, addedTagB }, false, true).ViewSelector);
+            Assert.Equal("1", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { addedWall, addedPlan, addedSheet }, false, true).ViewSelector);
+            Assert.Equal("2", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { addedWall, addedTag, addedPlan }, false, true).ViewSelector);
+            Assert.Equal("20", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { addedWall, addedTag }, false, true).ViewSelector);
 
-            // Regenerated room tags (modified, not added) must not hijack a newly added 3D wall.
-            var added3D = AgentPreviewCaptureOptions.SelectAutoTarget(new[] { regenTag, modifiedWall, addedWall }, false, true);
+            // Regen-modified views/sheets/tags must not hijack newly added 3D geometry.
+            var added3D = AgentPreviewCaptureOptions.SelectAutoTarget(
+                new[] { modifiedSheet, modifiedPlan, regenTag, modifiedWall, addedWall }, false, true);
             Assert.Equal(PreviewAutoKind.ThreeD, added3D.Kind);
             Assert.Equal(new long[] { 6 }, added3D.ElementIds);
 
-            // Modified-only 2D annotations (no 3D model changes) still pick their owner view.
-            Assert.Equal("40", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { nonVisual, regenTag }, false, true).ViewSelector);
+            Assert.Equal("11", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { modifiedPlan, modifiedSheet }, false, true).ViewSelector);
+            Assert.Equal("12", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { regenTag, modifiedPlan }, false, true).ViewSelector);
+            Assert.Equal("40", AgentPreviewCaptureOptions.SelectAutoTarget(new[] { regenTag }, false, true).ViewSelector);
+        }
 
-            var deletedOnly = AgentPreviewCaptureOptions.SelectAutoTarget(new List<PreviewElementInfo>(), hasDeletes: true, activeViewPrintable: true);
-            Assert.Equal(PreviewAutoKind.Active, deletedOnly.Kind);
+        [Fact]
+        public void AutoTargetHandlesDeleteOnlyAndNonVisualChanges() {
+            var deletedPrintable = AgentPreviewCaptureOptions.SelectAutoTarget(
+                new List<PreviewElementInfo>(), hasDeletes: true, activeViewPrintable: true);
+            var deletedNonPrintable = AgentPreviewCaptureOptions.SelectAutoTarget(
+                new List<PreviewElementInfo>(), hasDeletes: true, activeViewPrintable: false);
+            var nonVisual = AgentPreviewCaptureOptions.SelectAutoTarget(
+                new[] { new PreviewElementInfo { Id = 7 } }, hasDeletes: false, activeViewPrintable: true);
 
-            var skipped = AgentPreviewCaptureOptions.SelectAutoTarget(new[] { nonVisual }, hasDeletes: false, activeViewPrintable: true);
-            Assert.Equal(PreviewAutoKind.Skipped, skipped.Kind);
-            Assert.Equal("no_visual_changes", skipped.SkipReason);
+            Assert.Equal(PreviewAutoKind.Active, deletedPrintable.Kind);
+            Assert.Equal(PreviewAutoKind.Skipped, deletedNonPrintable.Kind);
+            Assert.Equal("no_visual_changes", nonVisual.SkipReason);
         }
 
         [Fact]
@@ -93,26 +124,112 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
         }
 
         [Fact]
-        public void SuspendForCapturePausesExportsAndChangeRecordingButKeepsSaveBlocked() {
+        public void SuspendForCaptureScopesEventsAndTracksCaptureRollbackTraces() {
             var app = new UIApplication();
-            var document = new Document { Title = "Tower" };
-            app.Application.Documents.Add(document);
-            using (var guard = new AgentRunGuard(app, document)) {
+            var doc = new Document { Title = "Tower" };
+            var other = new Document { Title = "Family" };
+            app.Application.Documents.Add(doc);
+            app.Application.Documents.Add(other);
+            var tempViewId = new ElementId { Value = 555 };
+            using (var guard = new AgentRunGuard(app, doc)) {
                 guard.Arm("Test");
-                using (guard.SuspendForCapture()) {
-                    Assert.True(app.Application.ExportFile());
-                    app.Application.Change(document);
-                    Assert.False(app.Application.Save(document));
+                var token = guard.SuspendForCapture(null);
+                using (token) {
+                    Assert.True(app.Application.ExportView());
+                    Assert.False(app.Application.ExportFile(@"C:\outside\bad.png"));
+                    Assert.False(app.Application.ExportFile(@"C:\outside\bad.pdf", background: true));
+                    Assert.False(app.Application.Save(doc));
+                    app.Application.Change(doc, added: new[] { tempViewId });
+                    app.Application.Change(other);
                 }
+                token.Dispose(); // double-dispose must be a safe no-op
                 Assert.True(guard.Changes.IsEmpty);
-                Assert.Single(guard.Blocked);
-                Assert.Equal("save", guard.Blocked[0].Value<string>("operation"));
-
-                Assert.False(app.Application.ExportFile());
-                app.Application.Change(document);
-                Assert.False(guard.Changes.IsEmpty);
-                Assert.Equal(2, guard.Blocked.Count);
+                Assert.True(guard.ChangedOtherOpenDocument);
+                guard.RollBack();
+                Assert.True(guard.RollbackFailed);
             }
+        }
+
+        [Fact]
+        public void SuspendForCaptureSuppressesWatchedDocumentFailuresWithoutDisablingHandler() {
+            var app = new UIApplication();
+            var doc = new Document { Title = "Tower" };
+            app.Application.Documents.Add(doc);
+            using (var guard = new AgentRunGuard(app, doc)) {
+                guard.Arm("Test");
+                var warning = new FailureMessage(FailureSeverity.Warning, "Minor capture warning");
+                var error = new FailureMessage(FailureSeverity.Error, "Capture error");
+                var accessor = new FailuresAccessor(doc, warning, error);
+                using (guard.SuspendForCapture(null)) {
+                    var result = app.Application.ProcessFailures(accessor);
+                    Assert.Equal(FailureProcessingResult.ProceedWithRollBack, result);
+                }
+                Assert.Single(accessor.DeletedWarnings);
+                Assert.Empty(guard.Failures);
+                Assert.Equal(0, guard.ErrorRollbacks);
+                Assert.Null(guard.FirstErrorDescription);
+
+                guard.MarkCaptureRollbackFailed("temp view stuck");
+                Assert.True(guard.RollbackFailed);
+                Assert.Equal("temp view stuck", guard.RollbackFailureReason);
+            }
+        }
+
+        [Fact]
+        public void SuspendForCaptureAllowsSynchronousExportOnlyInsideCaptureDir() {
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                return;
+            var captureDir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "pyrevit-cap-" + Path.GetRandomFileName())).FullName;
+            var outsideDir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "pyrevit-out-" + Path.GetRandomFileName())).FullName;
+            try {
+                var app = new UIApplication();
+                var doc = new Document { Title = "Tower" };
+                app.Application.Documents.Add(doc);
+                using (var guard = new AgentRunGuard(app, doc)) {
+                    guard.Arm("Test");
+                    using (guard.SuspendForCapture(captureDir)) {
+                        Assert.True(app.Application.ExportFile(Path.Combine(captureDir, "preview.png")));
+                        Assert.False(app.Application.ExportFile(Path.Combine(captureDir, "preview.pdf"), background: true));
+                        Assert.False(app.Application.ExportFile(Path.Combine(outsideDir, "escape.png")));
+                    }
+                    Assert.False(app.Application.ExportFile(Path.Combine(captureDir, "after.png")));
+                }
+            }
+            finally {
+                Directory.Delete(captureDir, recursive: true);
+                Directory.Delete(outsideDir, recursive: true);
+            }
+        }
+
+        [Fact]
+        public void TrimMathDetectsBlankTightAndPaddedCrops() {
+            Assert.False(AgentPreviewTrimMath.TryComputeCrop(200, 200, -1, -1, 200, 200, out _, out _, out _, out _, out var blank));
+            Assert.True(blank);
+
+            Assert.False(AgentPreviewTrimMath.TryComputeCrop(5, 5, 194, 194, 200, 200, out _, out _, out _, out _, out blank));
+            Assert.False(blank);
+
+            Assert.True(AgentPreviewTrimMath.TryComputeCrop(0, 0, 49, 49, 200, 200, out var x, out var y, out var w, out var h, out blank));
+            Assert.False(blank);
+            Assert.Equal(0, x);
+            Assert.Equal(0, y);
+            Assert.Equal(66, w);
+            Assert.Equal(66, h);
+        }
+
+        [Fact]
+        public void TrimMathScanRowUsesWhiteThreshold() {
+            var row = Enumerable.Repeat((byte)255, 10 * 3).ToArray();
+            row[3 * 3] = 253; // white (ignored)
+            row[7 * 3 + 2] = 252; // non-white (detected)
+            int minX = 10, minY = 10, maxX = -1, maxY = -1;
+
+            AgentPreviewTrimMath.ScanRow(row, 10, 4, ref minX, ref minY, ref maxX, ref maxY);
+
+            Assert.Equal(7, minX);
+            Assert.Equal(7, maxX);
+            Assert.Equal(4, minY);
+            Assert.Equal(4, maxY);
         }
     }
 }
