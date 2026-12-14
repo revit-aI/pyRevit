@@ -57,11 +57,11 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         public const int MaxElements = 20000;
 
         private static readonly string[] PassthroughKeys = {
-            "direction", "width", "detail_level", "display_style", "view_type", "eye", "target", "section",
+            "direction", "width", "detail_level", "display_style", "eye", "target", "section",
         };
 
         private static readonly string[] AutoIncompatibleKeys = {
-            "view_type", "eye", "target", "section",
+            "eye", "target", "section",
         };
 
         public JObject Raw { get; private set; }
@@ -187,6 +187,10 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         }
 
         private static void ValidateCombination(JObject obj, string mode, string view) {
+            if (obj["view_type"] != null && obj["view_type"].Type != JTokenType.Null)
+                throw new AgentException(
+                    "invalid_params",
+                    "'preview_capture.view_type' is not supported on pyRevit 7.1; specify a view name, sheet number, or element id in 'view'.");
             var isAuto = string.Equals(view, "auto", StringComparison.OrdinalIgnoreCase);
             var is3d = string.Equals(view, "3d", StringComparison.OrdinalIgnoreCase);
             if (mode == "viewport" && (isAuto || is3d))
@@ -196,7 +200,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             if (isAuto && AutoIncompatibleKeys.Any(k => obj[k] != null && obj[k].Type != JTokenType.Null))
                 throw new AgentException(
                     "invalid_params",
-                    "'view_type', 'eye', 'target' and 'section' can't be combined with view 'auto'; set an explicit 'view'.");
+                    "'eye', 'target' and 'section' can't be combined with view 'auto'; set an explicit 'view'.");
         }
 
         private static void ParseElements(JToken token, string view, out bool useChanged, out JArray explicitIds) {
