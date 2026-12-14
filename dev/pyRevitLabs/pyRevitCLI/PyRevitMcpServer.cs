@@ -242,9 +242,7 @@ namespace pyRevitCLI {
                     progress = StartProgress(progressToken);
                     var payload = Dispatch(name, arguments);
                     var isError = payload is JObject run && run.Value<string>("status") == "error";
-                    result = payload is JObject captured && captured["image_base64"] != null
-                        ? ImageResult(captured)
-                        : ToolResult(payload.Type == JTokenType.String ? payload.ToString() : payload.ToString(Formatting.None), isError);
+                    result = FormatToolResult(payload, isError);
                 }
                 catch (AgentClientException ex) {
                     result = ToolResult(ex.ToJson().ToString(Formatting.None), true);
@@ -448,6 +446,8 @@ namespace pyRevitCLI {
                 parameters["workspace"] = arguments["workspace"];
             if (arguments["timeout_s"] != null)
                 parameters["timeout_s"] = arguments["timeout_s"];
+            if (mode != "query" && arguments["preview_capture"] != null)
+                parameters["preview_capture"] = arguments["preview_capture"];
             var document = OptionalString(arguments, "document");
             if (document != null)
                 parameters["document"] = document;
@@ -589,18 +589,28 @@ namespace pyRevitCLI {
             };
         }
 
+        private static JObject FormatToolResult(JToken payload, bool isError) {
+            if (payload is JObject obj) {
+                if (obj["image_base64"] != null)
+                    return ImageResult(obj, obj, isError);
+                if (obj["preview_capture"] is JObject preview && preview["image_base64"] != null)
+                    return ImageResult(obj, preview, isError);
+            }
+            return ToolResult(payload.Type == JTokenType.String ? payload.ToString() : payload.ToString(Formatting.None), isError);
+        }
+
         /// <summary>
         /// Returns a capture as an MCP image block (what the model looks at) plus a short text
         /// block with the view and the saved file path; the base64 data is not repeated in text.
         /// </summary>
-        private static JObject ImageResult(JObject captured) {
-            var data = captured.Value<string>("image_base64");
-            captured.Remove("image_base64");
+        private static JObject ImageResult(JObject payload, JObject imageOwner, bool isError) {
+            var data = imageOwner.Value<string>("image_base64");
+            imageOwner.Remove("image_base64");
             return new JObject {
                 ["content"] = new JArray(
                     new JObject { ["type"] = "image", ["data"] = data, ["mimeType"] = "image/png" },
-                    new JObject { ["type"] = "text", ["text"] = captured.ToString(Formatting.None) }),
-                ["isError"] = false,
+                    new JObject { ["type"] = "text", ["text"] = payload.ToString(Formatting.None) }),
+                ["isError"] = isError,
             };
         }
 
@@ -913,6 +923,10 @@ namespace pyRevitCLI {
                             ["script"] = new JObject { ["type"] = "string", ["description"] = "Python source. Open transactions with DB.Transaction; assign `result` to return data." },
                             ["title"] = new JObject { ["type"] = "string", ["description"] = "What the change does; shown to the user and used as the undo name." },
                             ["dry_run"] = new JObject { ["type"] = "boolean", ["description"] = "Preview only: run, report the change set, roll back." },
+                            ["preview_capture"] = new JObject {
+                                ["type"] = "object",
+                                ["description"] = "Optional preview image options when dry_run=true; captures the changed view or a temporary 3D view before rollback.",
+                            },
                             ["inputs"] = InputsProperty(),
                             ["engine"] = EngineProperty(),
                             ["timeout_s"] = TimeoutProperty(),

@@ -37,6 +37,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         public AgentEngine Engine { get; private set; }
         public string InputsJson { get; private set; }
         public string Workspace { get; private set; }
+        public AgentPreviewCaptureOptions PreviewCapture { get; private set; }
 
         /// <summary>
         /// Title or path of the document the caller inspected. When set, the run is refused with
@@ -100,6 +101,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                     : inputs.ToString(Formatting.None),
                 Workspace = string.IsNullOrWhiteSpace(workspace) ? null : Path.GetFullPath(workspace),
                 Document = document,
+                PreviewCapture = AgentPreviewCaptureOptions.Parse(parameters["preview_capture"]),
                 TimeoutSeconds = timeoutSeconds,
             };
         }
@@ -117,7 +119,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         }
 
         public JObject ToJson() {
-            return new JObject {
+            var record = new JObject {
                 ["title"] = Title,
                 ["mode"] = ModeName,
                 ["engine"] = Engine == AgentEngine.CPython ? "cpython" : "ironpython",
@@ -127,6 +129,9 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 ["timeout_s"] = TimeoutSeconds,
                 ["request_id"] = RequestId,
             };
+            if (PreviewCapture != null)
+                record["preview_capture"] = PreviewCapture.Raw.DeepClone();
+            return record;
         }
 
         private static string Shorten(string title) {
