@@ -64,8 +64,9 @@ bin/**/*.xml
 *.a
 *.dylib
 
-# claude
-.claude
+# claude (ignore local state, allow shared skills)
+.claude/*
+!.claude/skills/
 .vscode/settings.json
 
 # build bin (modular pipelines)

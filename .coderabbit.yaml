@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://storage.googleapis.com/coderabbit_public_assets/schema.v2.json
+# Keep the organization's UI settings; only override what is listed here.
+inheritance: true
+reviews:
+  auto_review:
+    enabled: true
+    # Review each PR once when it opens. Later pushes need `@coderabbitai review`,
+    # because every push counts against the Essentials rate limit.
+    auto_incremental_review: false
