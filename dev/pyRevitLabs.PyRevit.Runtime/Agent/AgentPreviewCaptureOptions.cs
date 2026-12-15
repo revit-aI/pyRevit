@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 
 using pyRevitLabs.Json.Linq;
@@ -270,6 +271,21 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             int y1 = Math.Min(height, maxY + 1 + pad);
             cropW = x1 - x;
             cropH = y1 - y;
+        }
+    }
+
+    internal static class AgentPreviewPdfPolicy {
+        public static bool ShouldExportPdf(bool is3D, bool isVector3D) => !is3D || isVector3D;
+
+        public static string FindExportedPdf(string directory, string baseName) {
+            if (string.IsNullOrEmpty(directory) || string.IsNullOrEmpty(baseName) || !Directory.Exists(directory))
+                return null;
+            var exact = Path.Combine(directory, baseName + ".pdf");
+            if (File.Exists(exact))
+                return exact;
+            return Directory.GetFiles(directory, baseName + "*.pdf")
+                .OrderByDescending(File.GetLastWriteTimeUtc)
+                .FirstOrDefault();
         }
     }
 }

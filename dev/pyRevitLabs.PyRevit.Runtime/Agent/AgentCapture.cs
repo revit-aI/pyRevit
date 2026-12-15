@@ -294,6 +294,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             }
 
             ScaleDown(path, request.Width, out var width, out var height);
+            var pdfPath = request.Mode == "screen" ? null : AgentPreviewPdfPolicy.FindExportedPdf(directory, baseName);
             var result = new JObject {
                 ["mode"] = request.Mode,
                 ["view"] = captured == null
@@ -308,6 +309,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 ["height"] = height,
                 ["image_base64"] = Convert.ToBase64String(File.ReadAllBytes(path)),
             };
+            if (!string.IsNullOrEmpty(pdfPath))
+                result["pdf_path"] = pdfPath;
             if (request.DetailLevel != null)
                 result["detail_level"] = request.DetailLevel;
             if (request.DisplayStyle != null)
@@ -411,6 +414,12 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             if (!view.CanBePrinted)
                 throw new AgentException("view_not_supported", $"View '{view.Name}' ({view.ViewType}) can't be exported as an image.");
 
+            var pngPath = ExportPng(doc, view, directory, baseName, width);
+            TryExportVectorPdf(doc, view, directory, baseName);
+            return pngPath;
+        }
+
+        private static string ExportPng(Document doc, View view, string directory, string baseName, int width) {
             var options = new ImageExportOptions {
                 ExportRange = ExportRange.SetOfViews,
                 FilePath = Path.Combine(directory, baseName),
@@ -429,6 +438,49 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 .FirstOrDefault()
                 ?? throw new AgentException("capture_failed", $"Revit did not write an image for view '{view.Name}'.");
         }
+
+        /// <remarks>
+        /// Best-effort vector PDF sibling for sharp architectural zoom; never fails the PNG capture.
+        /// Shaded 3D views rasterize anyway and already trim white margins on the PNG.
+        /// </remarks>
+        private static void TryExportVectorPdf(Document doc, View view, string directory, string baseName) {
+#if REVIT2022_OR_GREATER
+            var isVector3D = view is View3D v3d
+                && (v3d.DisplayStyle == DisplayStyle.HLR || v3d.DisplayStyle == DisplayStyle.Wireframe);
+            if (!AgentPreviewPdfPolicy.ShouldExportPdf(is3D: view is View3D, isVector3D: isVector3D))
+                return;
+            try {
+                var options = BuildPdfExportOptions(doc, view, baseName);
+                doc.Export(directory, new List<ElementId> { view.Id }, options);
+            }
+            catch (Exception) {
+            }
+#endif
+        }
+
+#if REVIT2022_OR_GREATER
+        private static PDFExportOptions BuildPdfExportOptions(Document doc, View view, string baseName) {
+            var hasTitleBlock = view is ViewSheet
+                && new FilteredElementCollector(doc, view.Id)
+                    .OfCategory(BuiltInCategory.OST_TitleBlocks)
+                    .Any();
+            return new PDFExportOptions {
+                Combine = true,
+                FileName = baseName,
+                // Real sheets use their titleblock size; standalone plans/schedules get ARCH D so
+                // fixed paper line weights stay proportionate instead of bloating on Letter/A4.
+                PaperFormat = hasTitleBlock ? ExportPaperFormat.Default : ExportPaperFormat.ARCH_D,
+                PaperOrientation = PageOrientationType.Auto,
+                PaperPlacement = PaperPlacementType.Center,
+                ZoomType = ZoomType.FitToPage,
+                HideCropBoundaries = true,
+                HideReferencePlane = true,
+                HideScopeBoxes = true,
+                AlwaysUseRaster = false,
+                ExportQuality = PDFExportQualityType.DPI600,
+            };
+        }
+#endif
 
         private static string ExportSchedule(Document doc, ViewSchedule schedule, string directory, string baseName, Request request) {
             if (request.OverridesDisplay)
