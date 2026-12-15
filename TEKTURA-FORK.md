@@ -51,9 +51,10 @@ We maintain **two** intentional functional drifts on top of upstream `v7.1.0.263
   - `docs/agent-runtime.md` — documents elevated-Revit pipe restriction.
 - **Rebase notes:** Upstream `develop` already switched `AgentPipeServer` to native `CreateNamedPipe` with `PIPE_REJECT_REMOTE_CLIENTS`; on `v7.2.0+`, only the SDDL mandatory-label helper and `AgentHost.IsElevated()` removal need re-applying.
 
-### 3. Fork documentation
+### 3. Fork documentation and PR review workflows
 
 - `TEKTURA-FORK.md` *(new)* — this drift inventory.
+- Aligned PR review workflows, templates, and skills (originally `revit-aI/pyRevit#3`, ported from `develop` to `master`): `.github/workflows/{claude-review,pr-title,security-audit,thermo-review}.yml`, `.github/scripts/claude-review-scope.sh`, `.github/{PULL_REQUEST_TEMPLATE,pr-template,pr-review-bots}.md`, `.coderabbit.yaml`, `.claude/skills/`, `.agents/skills/`, `.gitignore`, and `AGENTS.md` PR rules. No runtime or binary changes.
 
 ## Updating this file
 

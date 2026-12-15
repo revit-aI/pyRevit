@@ -1,0 +1,139 @@
+name: security-audit
+
+
+on:
+  pull_request:
+    types: [labeled]
+
+env:
+  SKILL_REPO: https://github.com/cloudflare/security-audit-skill.git
+  SKILL_SHA: c1c8a8c1471069fb0e188eeaff69b8e8db6564a8
+
+jobs:
+  audit:
+    if: >-
+      github.event.label.name == 'security-audit'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    concurrency:
+      group: security-audit-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Fetch security-audit skill
+        run: |
+          git init -q "$RUNNER_TEMP/security-audit-skill"
+          git -C "$RUNNER_TEMP/security-audit-skill" fetch -q --depth 1 "$SKILL_REPO" "$SKILL_SHA"
+          git -C "$RUNNER_TEMP/security-audit-skill" checkout -q --detach FETCH_HEAD
+          chmod -R a-w "$RUNNER_TEMP/security-audit-skill"
+          mkdir -p "$RUNNER_TEMP/security-audit-out"
+      - name: Prepare PR scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          in="$RUNNER_TEMP/security-audit-in"
+          mkdir -p "$in"
+          merge_base=$(git merge-base "$BASE_SHA" HEAD)
+          printf 'base %s\nmerge-base %s\nhead %s\n' "$BASE_SHA" "$merge_base" "$(git rev-parse HEAD)" > "$in/shas.txt"
+          git diff "$merge_base" HEAD > "$in/pr.diff"
+          git diff --name-status "$merge_base" HEAD > "$in/pr-files.txt"
+          git log --format='%H %s' "$merge_base..HEAD" > "$in/pr-log.txt"
+      - id: audit
+        continue-on-error: true
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: &audit_prompt |
+            Read the security-audit skill at `${{ runner.temp }}/security-audit-skill/skills/security-audit/SKILL.md`
+            and run it in full audit mode with these settings:
+
+            - Target: this repository, checked out clean at the PR head.
+            - Profile: `quick`. Scoped run: the PR's changes plus the code those changes reach.
+              `${{ runner.temp }}/security-audit-in/` holds the scope: `shas.txt` (base, merge base,
+              head), `pr.diff` (merge base to head), `pr-files.txt`, and `pr-log.txt`. Raw `git` is not
+              available; use these files, `git ls-files`, and the Read, Grep, and Glob tools.
+            - Output directory: `${{ runner.temp }}/security-audit-out`.
+            - Budget: 30 agent invocations.
+            - Execution: source inspection only. This runner has no OS-enforced sandbox, so do not
+              build, test, or run any repository code; record such leads as `needs_validation`.
+
+            This is a CI run for PR #${{ github.event.pull_request.number }}. I am separately requesting
+            that you write the result: after Phase 6, write `${{ runner.temp }}/security-audit-out/security-audit-comment.md`.
+            The workflow posts this file after a successful attempt; do not post comments yourself.
+            Start it with the heading "Security audit", the reviewed SHAs, and the run profile. Include
+            the confirmed-findings table, each confirmed finding's location, impact, and smallest fix,
+            and every needs-validation item with its unresolved fact. Keep it under 60,000 characters and
+            link the full artifacts at ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}.
+            If the audit is incomplete, record why in the comment file.
+            Do not edit repository files, commit, push, approve, or request changes.
+          settings: &audit_settings '{"env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}}'
+          claude_args: &audit_args >-
+            --model claude-opus-5-5 --effort high
+            --add-dir ${{ runner.temp }}/security-audit-skill
+            --add-dir ${{ runner.temp }}/security-audit-in
+            --add-dir ${{ runner.temp }}/security-audit-out
+            --disallowedTools "Edit(/${{ runner.temp }}/security-audit-skill/**),Edit(/${{ github.workspace }}/**)"
+            --allowedTools "Agent,Read,Grep,Glob,Edit(/${{ runner.temp }}/security-audit-out/**),Bash(mkdir:*),Bash(node ${{ runner.temp }}/security-audit-skill/skills/security-audit/validate-findings.cjs:*),Bash(node ${{ runner.temp }}/security-audit-skill/skills/security-audit/validate-coverage-ledger.cjs:*),Bash(git ls-files:*),Bash(wc:*),Bash(gh pr view:*),Bash(gh pr diff:*)"
+      - name: Retry only subscription failures
+        id: retry
+        if: ${{ !cancelled() && steps.audit.outcome == 'failure' }}
+        env:
+          HAS_FALLBACK: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK != '' }}
+          EXECUTION: ${{ steps.audit.outputs.execution_file }}
+        run: |
+          if [ "$HAS_FALLBACK" = true ] && jq -e 'any(.[];
+            (.type == "assistant" and (.error == "authentication_failed" or .error == "rate_limit")) or
+            (.type == "result" and .is_error == true and
+              ([.errors[]?, .result] | any(.[] | strings; test("authentication_error|rate_limit_error|OAuth token.*expired|usage limit reached|rate limit reached|you.ve hit your limit"; "i")))))' "$EXECUTION" >/dev/null 2>&1; then
+            mv "$RUNNER_TEMP/security-audit-out" "$RUNNER_TEMP/security-audit-out.primary"
+            mkdir -p "$RUNNER_TEMP/security-audit-out"
+            echo 'retry=true' >> "$GITHUB_OUTPUT"
+          fi
+      - id: fallback
+        if: ${{ !cancelled() && steps.retry.outputs.retry == 'true' }}
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}
+          prompt: *audit_prompt
+          claude_args: *audit_args
+          settings: *audit_settings
+      - name: Require a successful attempt
+        if: ${{ !cancelled() && steps.audit.outcome != 'success' && steps.fallback.outcome != 'success' }}
+        run: exit 1
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-audit-${{ github.event.pull_request.number }}
+          path: |
+            ${{ runner.temp }}/security-audit-out
+            ${{ runner.temp }}/security-audit-out.primary
+            ${{ steps.fallback.outputs.execution_file || steps.audit.outputs.execution_file }}
+          retention-days: 14
+          if-no-files-found: ignore
+      - name: Post review and verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPORT: ${{ runner.temp }}/security-audit-out/security-audit-comment.md
+        run: |
+          [ -s "$REPORT" ] || { echo "::error::No audit comment written to $REPORT"; exit 1; }
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$REPORT"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
+            | jq -se --rawfile body "$REPORT" \
+              'add | any(.body | sub("\\s+$"; "") == ($body | sub("\\s+$"; "")))' >/dev/null \
+            || { echo "::error::Audit was written but not posted to PR #$PR"; exit 1; }
+      - name: Remove trigger label
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label security-audit

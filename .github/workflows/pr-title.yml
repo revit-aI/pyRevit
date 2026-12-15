@@ -1,0 +1,30 @@
+name: pr-title
+
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pr-title:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check the PR title is a Conventional Commit
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|refactor|test|docs|chore|style|perf|ci|build)(\([a-z0-9._/,-]+\))?!?: .+'
+          if [[ "$PR_TITLE" =~ $pattern ]]; then
+            echo "PR title is a Conventional Commit."
+            exit 0
+          fi
+          echo "::error::PR title must be '<type>(<scope>): <description>' with type one of feat|fix|refactor|test|docs|chore|style|perf|ci|build (AGENTS.md). Got: $PR_TITLE"
+          exit 1

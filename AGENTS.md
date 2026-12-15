@@ -148,3 +148,10 @@ Mark dangerous-to-break constraints explicitly with Google-style sections: `Impo
 - Private (underscored Python, `private` / `internal` C#) members are exempt.
 
 When behaviour changes, update the docstring / XML doc in the same change.
+
+## PR and review workflow (revit-aI fork)
+
+- **Always work on branches — never commit or push directly to `develop` or `master`.**
+- **Commits and PR titles use Conventional Commits:** `<type>(<scope>): <description>` (enforced by `.github/workflows/pr-title.yml`).
+- **PR descriptions use plain language (ISO 24495-1)** and follow [`.github/pr-template.md`](.github/pr-template.md). Open PRs ready for review (not as drafts) unless explicitly asked.
+- **After opening a PR, run the `pr-review-loop` skill** (`.claude/skills/pr-review-loop/SKILL.md`). Automated reviewers and the `thermo` / `security-audit` labels are documented in [`.github/pr-review-bots.md`](.github/pr-review-bots.md).
