@@ -459,6 +459,11 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         }
 
 #if REVIT2022_OR_GREATER
+        /// <remarks>
+        /// Real sheets use their titleblock paper size (<see cref="ExportPaperFormat.Default"/>);
+        /// standalone plans and temporary schedule sheets use <see cref="ExportPaperFormat.ARCH_D"/>
+        /// so fixed paper line weights stay proportionate instead of bloating on Letter/A4.
+        /// </remarks>
         private static PDFExportOptions BuildPdfExportOptions(Document doc, View view, string baseName) {
             var hasTitleBlock = view is ViewSheet
                 && new FilteredElementCollector(doc, view.Id)
@@ -467,8 +472,6 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             return new PDFExportOptions {
                 Combine = true,
                 FileName = baseName,
-                // Real sheets use their titleblock size; standalone plans/schedules get ARCH D so
-                // fixed paper line weights stay proportionate instead of bloating on Letter/A4.
                 PaperFormat = hasTitleBlock ? ExportPaperFormat.Default : ExportPaperFormat.ARCH_D,
                 PaperOrientation = PageOrientationType.Auto,
                 PaperPlacement = PaperPlacementType.Center,
