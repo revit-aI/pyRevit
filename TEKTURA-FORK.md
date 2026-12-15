@@ -23,9 +23,11 @@ We maintain **two** intentional functional drifts on top of upstream `v7.1.0.263
   - `AgentRunGuard.SuspendForCapture(preResolvedCaptureFolder)` temporarily routes watched-document changes into a separate change set (still checked on rollback), suppresses recording capture-only warnings/errors, and permits synchronous exports only into the `AgentPaths.CapturesDir` folder resolved before script execution.
   - Surfaces `rollback_failure` on `rollback_incomplete` responses (including MCP compact results) and rejects `preview_capture.view_type` explicitly on 7.1 (`AgentCapture` does not support `view_type` in 7.1).
   - Strips `preview_capture.image_base64` before writing `response.json` to disk; MCP `run_modify` lifts `preview_capture.image_base64` into an image content block.
+  - Exports a best-effort sibling vector PDF (`pdf_path`, Revit 2022+) alongside the PNG in `AgentCapture.ExportView` for 2D/sheet/schedule and hidden-line/wireframe 3D views so architects can zoom previews cleanly in vector quality.
 - **Files touched:**
+  - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentCapture.cs` — exports a best-effort sibling vector PDF (`pdf_path`) alongside the PNG during `ExportView` (Revit 2022+).
   - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentPreviewCapture.cs` *(new)* — orchestrates preview capture, 3D framing, and whitespace trimming inside the open dry-run transaction group.
-  - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentPreviewCaptureOptions.cs` *(new)* — option parsing, automatic view selection (`sheet` → `view` → `3d`), and trim math.
+  - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentPreviewCaptureOptions.cs` *(new)* — option parsing, automatic view selection (`sheet` → `view` → `3d`), trim math, and vector PDF eligibility/lookup policy.
   - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentExportFolder.cs` *(new; backported from upstream `develop`)* — final-path-verified export folder containment check so capture exports cannot escape `AgentPaths.CapturesDir`.
   - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentRunGuard.cs` — adds `SuspendForCapture`, `MarkCaptureRollbackFailed`, `RollbackFailureReason`, `AgentChangeSet.HasDeleted`, and capture-scoped event handling.
   - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentRunRequest.cs` — parses and serializes optional `preview_capture`.

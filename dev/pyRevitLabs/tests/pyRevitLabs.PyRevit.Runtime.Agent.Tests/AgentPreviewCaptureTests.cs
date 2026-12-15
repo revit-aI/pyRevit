@@ -255,5 +255,31 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
             Assert.Equal(4, minY);
             Assert.Equal(4, maxY);
         }
+
+        [Fact]
+        public void PdfPolicyExports2DAndVector3DButSkipsShaded3D() {
+            Assert.True(AgentPreviewPdfPolicy.ShouldExportPdf(is3D: false, isVector3D: false));
+            Assert.True(AgentPreviewPdfPolicy.ShouldExportPdf(is3D: true, isVector3D: true));
+            Assert.False(AgentPreviewPdfPolicy.ShouldExportPdf(is3D: true, isVector3D: false));
+        }
+
+        [Fact]
+        public void PdfPolicyFindsExactOrPrefixedPdfAndReturnsNullWhenAbsent() {
+            var dir = Path.Combine(Path.GetTempPath(), "pyrevit-pdf-policy-" + System.Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try {
+                Assert.Null(AgentPreviewPdfPolicy.FindExportedPdf(dir, "cap-1"));
+                var prefixed = Path.Combine(dir, "cap-1 - L4.pdf");
+                File.WriteAllText(prefixed, "%PDF-1.4");
+                Assert.Equal(prefixed, AgentPreviewPdfPolicy.FindExportedPdf(dir, "cap-1"));
+
+                var exact = Path.Combine(dir, "cap-1.pdf");
+                File.WriteAllText(exact, "%PDF-1.4");
+                Assert.Equal(exact, AgentPreviewPdfPolicy.FindExportedPdf(dir, "cap-1"));
+            }
+            finally {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
     }
 }
