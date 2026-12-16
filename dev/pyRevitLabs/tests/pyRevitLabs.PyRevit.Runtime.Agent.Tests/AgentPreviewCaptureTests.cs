@@ -334,8 +334,9 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
 
         [Fact]
         public void DiffMathBuildsSidecarPathAndJson() {
-            var path = AgentPreviewDiffMath.SidecarPathFor("/tmp/captures/cap-1.pdf");
-            Assert.Equal(Path.Combine("/tmp/captures", "cap-1.diff.json"), path);
+            var dir = Path.Combine(Path.GetTempPath(), "captures");
+            var path = AgentPreviewDiffMath.SidecarPathFor(Path.Combine(dir, "cap-1.pdf"));
+            Assert.Equal(Path.Combine(dir, "cap-1.diff.json"), path);
             var target = new PreviewDiffTarget {
                 Key = "v-20",
                 Label = "A101 · Floor Plan",

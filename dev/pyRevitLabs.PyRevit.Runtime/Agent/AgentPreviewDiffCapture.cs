@@ -52,7 +52,18 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             try {
                 return RunAfterCapture(app, doc, guard, options, preIndex, captureFolder);
             }
-            catch (Exception) {
+            catch (AgentException ex) {
+                var failure = ex.Code == "rollback_incomplete"
+                    ? ex.Message
+                    : ex.Details?["rollback_failure"]?.Value<string>();
+                if (!string.IsNullOrEmpty(failure))
+                    guard.MarkCaptureRollbackFailed(failure);
+                return null;
+            }
+            catch (Exception ex) {
+                var failure = AgentCaptureGroup.RollbackFailureOf(ex);
+                if (!string.IsNullOrEmpty(failure))
+                    guard.MarkCaptureRollbackFailed(failure);
                 return null;
             }
         }

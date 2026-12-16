@@ -331,8 +331,23 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                         warnings.Add(lostByRollback);
                     }
                     else if (pendingDiff != null && response.Value<string>("decision") == "rolled_back") {
-                        AgentPreviewDiffCapture.CompleteBeforeAndWriteSidecar(doc, pendingDiff);
-                        timings.Lap("preview_diff_before");
+                        try {
+                            AgentPreviewDiffCapture.CompleteBeforeAndWriteSidecar(doc, pendingDiff);
+                            timings.Lap("preview_diff_before");
+                        }
+                        catch (Exception ex) {
+                            var failure = ex is AgentException aex && aex.Code == "rollback_incomplete"
+                                ? aex.Message
+                                : AgentCaptureGroup.RollbackFailureOf(ex);
+                            if (!string.IsNullOrEmpty(failure)) {
+                                response["status"] = "error";
+                                response["decision"] = "rollback_incomplete";
+                                response["rollback_failure"] = failure;
+                                SetErrorIfMissing(context, "rollback_incomplete",
+                                    "The host could not roll back a temporary preview capture, so its changes may remain in the active document. "
+                                    + "Ask the user to undo them in Revit or close the document without saving.");
+                            }
+                        }
                     }
                 }
                 try {

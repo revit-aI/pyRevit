@@ -456,6 +456,13 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                     return null;
                 return AgentPreviewPdfPolicy.FindExportedPdf(directory, baseName);
             }
+            catch (AgentException ex) when (ex.Code == "rollback_incomplete"
+                || !string.IsNullOrEmpty(ex.Details?["rollback_failure"]?.Value<string>())) {
+                throw;
+            }
+            catch (Exception ex) when (!string.IsNullOrEmpty(AgentCaptureGroup.RollbackFailureOf(ex))) {
+                throw;
+            }
             catch (Exception) {
                 return null;
             }
