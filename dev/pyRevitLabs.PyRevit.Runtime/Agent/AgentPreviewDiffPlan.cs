@@ -54,6 +54,11 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         public double CropMinY { get; set; }
         public double CropMaxX { get; set; }
         public double CropMaxY { get; set; }
+        public bool HasWorldBounds { get; set; }
+        public double WorldMinX { get; set; }
+        public double WorldMinY { get; set; }
+        public double WorldMaxX { get; set; }
+        public double WorldMaxY { get; set; }
         public int Scale { get; set; }
         public double FrameLeft { get; set; }
         public double FrameBottom { get; set; }
@@ -82,6 +87,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         public bool Printable { get; set; }
         public bool IsSheet { get; set; }
         public bool IsSchedule { get; set; }
+        public bool IsFloorPlan { get; set; }
+        public long? LevelId { get; set; }
         public bool CropActive { get; set; }
         public bool CropSplit { get; set; }
         public int Scale { get; set; }
@@ -89,11 +96,17 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         public double CropMinY { get; set; }
         public double CropMaxX { get; set; }
         public double CropMaxY { get; set; }
+        public bool HasWorldBounds { get; set; }
+        public double WorldMinX { get; set; }
+        public double WorldMinY { get; set; }
+        public double WorldMaxX { get; set; }
+        public double WorldMaxY { get; set; }
     }
 
     internal sealed class PreRunViewIndex {
         public Dictionary<long, List<long>> ViewToSheets { get; } = new Dictionary<long, List<long>>();
         public Dictionary<long, long> ElementToOwnerView { get; } = new Dictionary<long, long>();
+        public Dictionary<long, long> ElementToLevel { get; } = new Dictionary<long, long>();
         public Dictionary<long, PreRunViewMeta> Views { get; } = new Dictionary<long, PreRunViewMeta>();
 
         public void AddSheetHost(long viewId, long sheetId) {
@@ -156,23 +169,53 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             var hits = new Dictionary<long, int>();
             if (input.AfterChanged != null) {
                 foreach (var el in input.AfterChanged)
-                    RecordElementHits(hits, el);
+                    RecordElementHits(hits, el, input);
             }
             if (input.DeletedIds != null && input.PreIndex != null) {
-                foreach (var id in input.DeletedIds) {
-                    if (input.PreIndex.ElementToOwnerView.TryGetValue(id, out var owner))
-                        Increment(hits, owner, 1);
-                    else if (input.PreIndex.Views.ContainsKey(id))
-                        Increment(hits, id, 5);
-                }
+                foreach (var id in input.DeletedIds)
+                    RecordDeletedHit(hits, id, input);
             }
             return hits;
         }
 
-        private static void RecordElementHits(Dictionary<long, int> hits, PreviewElementInfo el) {
+        private static void RecordElementHits(Dictionary<long, int> hits, PreviewElementInfo el, DiffRankInput input) {
             if (el.IsSheet) Increment(hits, el.Id, 10);
             else if (el.IsPrintableView) Increment(hits, el.Id, 5);
-            if (el.PrintableOwnerViewId.HasValue) Increment(hits, el.PrintableOwnerViewId.Value, 1);
+            if (el.PrintableOwnerViewId.HasValue) {
+                Increment(hits, el.PrintableOwnerViewId.Value, 1);
+                return;
+            }
+            if (el.IsModel3D && el.LevelId.HasValue)
+                ScoreMatchingPlans(hits, el.LevelId.Value, el.CenterX, el.CenterY, el.IsAdded ? 3 : 1, input);
+        }
+
+        private static void RecordDeletedHit(Dictionary<long, int> hits, long id, DiffRankInput input) {
+            if (input.PreIndex.ElementToOwnerView.TryGetValue(id, out var owner))
+                Increment(hits, owner, 1);
+            else if (input.PreIndex.Views.ContainsKey(id))
+                Increment(hits, id, 5);
+            else if (input.PreIndex.ElementToLevel.TryGetValue(id, out var levelId))
+                ScoreMatchingPlans(hits, levelId, null, null, 3, input);
+        }
+
+        private static void ScoreMatchingPlans(
+            Dictionary<long, int> hits, long levelId, double? cx, double? cy, int baseWeight, DiffRankInput input) {
+            var views = input.AfterViews ?? input.PreIndex?.Views;
+            if (views == null) return;
+            foreach (var meta in views.Values) {
+                if (!meta.Printable || meta.IsSheet || meta.IsSchedule || meta.LevelId != levelId)
+                    continue;
+                if (!ContainsPointInCrop(meta, cx, cy))
+                    continue;
+                Increment(hits, meta.ViewId, baseWeight * (meta.IsFloorPlan ? 2 : 1));
+            }
+        }
+
+        private static bool ContainsPointInCrop(PreRunViewMeta meta, double? cx, double? cy) {
+            if (!meta.CropActive || meta.CropSplit || !meta.HasWorldBounds || !cx.HasValue || !cy.HasValue)
+                return true;
+            return cx.Value >= meta.WorldMinX && cx.Value <= meta.WorldMaxX
+                && cy.Value >= meta.WorldMinY && cy.Value <= meta.WorldMaxY;
         }
 
         private static void AddRankedSheets(

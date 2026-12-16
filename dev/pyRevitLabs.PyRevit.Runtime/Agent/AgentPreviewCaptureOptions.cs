@@ -20,6 +20,9 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         public bool IsPrintableView { get; set; }
         public long? PrintableOwnerViewId { get; set; }
         public bool IsModel3D { get; set; }
+        public long? LevelId { get; set; }
+        public double? CenterX { get; set; }
+        public double? CenterY { get; set; }
     }
 
     internal sealed class PreviewAutoTarget {

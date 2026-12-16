@@ -137,14 +137,47 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             var sheet = element as ViewSheet;
             var view = element as View;
             var ownerView = OwnerViewOf(doc, element);
+            var isModel3D = IsModel3D(element);
+            var bb = isModel3D ? TryModelBox(element) : null;
             return new PreviewElementInfo {
                 Id = AgentIds.ToValue(element.Id),
                 IsAdded = isAdded,
                 IsSheet = sheet != null && !sheet.IsTemplate,
                 IsPrintableView = sheet == null && IsPrintable(view),
                 PrintableOwnerViewId = IsPrintable(ownerView) ? (long?)AgentIds.ToValue(ownerView.Id) : null,
-                IsModel3D = IsModel3D(element),
+                IsModel3D = isModel3D,
+                LevelId = isModel3D ? ResolveModelLevelId(element) : null,
+                CenterX = bb != null ? (double?)((bb.Min.X + bb.Max.X) * 0.5) : null,
+                CenterY = bb != null ? (double?)((bb.Min.Y + bb.Max.Y) * 0.5) : null,
             };
+        }
+
+        private static readonly BuiltInParameter[] LevelParameters = {
+            BuiltInParameter.WALL_BASE_CONSTRAINT,
+            BuiltInParameter.FAMILY_LEVEL_PARAM,
+            BuiltInParameter.SCHEDULE_LEVEL_PARAM,
+            BuiltInParameter.LEVEL_PARAM,
+            BuiltInParameter.INSTANCE_SCHEDULE_ONLY_LEVEL_PARAM,
+        };
+
+        internal static long? ResolveModelLevelId(Element element) {
+            if (element == null) return null;
+            if (element.LevelId != null && element.LevelId != ElementId.InvalidElementId)
+                return AgentIds.ToValue(element.LevelId);
+            foreach (var bip in LevelParameters) {
+                var id = element.get_Parameter(bip)?.AsElementId();
+                if (id != null && id != ElementId.InvalidElementId)
+                    return AgentIds.ToValue(id);
+            }
+            if (element is FamilyInstance fi && fi.Host != null && fi.Host.LevelId != null
+                && fi.Host.LevelId != ElementId.InvalidElementId)
+                return AgentIds.ToValue(fi.Host.LevelId);
+            return null;
+        }
+
+        private static BoundingBoxXYZ TryModelBox(Element element) {
+            try { return element.get_BoundingBox(null); }
+            catch (Exception) { return null; }
         }
 
         private static View OwnerViewOf(Document doc, Element element) {
