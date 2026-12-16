@@ -345,7 +345,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
 
         private static JArray PointArray(XYZ point) => new JArray(point.X, point.Y, point.Z);
 
-        private static View ResolveView(Document doc, UIDocument uidoc, string selector, bool preferActive = false) {
+        internal static View ResolveView(Document doc, UIDocument uidoc, string selector, bool preferActive = false) {
             if (string.Equals(selector, "active", StringComparison.OrdinalIgnoreCase))
                 return uidoc.ActiveView;
 
@@ -394,7 +394,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         /// <c>viewport</c> refuses such a view while that mode is on.
         /// Invariant: only call inside a transaction of the rolled-back capture group.
         /// </remarks>
-        private static View ViewToEdit(Document doc, View view) {
+        internal static View ViewToEdit(Document doc, View view) {
             if (!NeedsCopyToEdit(doc, view))
                 return view;
             var option = view.CanViewBeDuplicated(ViewDuplicateOption.WithDetailing)
@@ -419,7 +419,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             return pngPath;
         }
 
-        private static string ExportPng(Document doc, View view, string directory, string baseName, int width) {
+        internal static string ExportPng(Document doc, View view, string directory, string baseName, int width) {
             var options = new ImageExportOptions {
                 ExportRange = ExportRange.SetOfViews,
                 FilePath = Path.Combine(directory, baseName),
@@ -438,6 +438,97 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 .FirstOrDefault()
                 ?? throw new AgentException("capture_failed", $"Revit did not write an image for view '{view.Name}'.");
         }
+
+        internal static string ExportFramedVectorPdf(
+            Document doc, View view, string directory, string baseName, PreviewDiffFrame frame) {
+#if REVIT2022_OR_GREATER
+            var isVector3D = view is View3D v3d
+                && (v3d.DisplayStyle == DisplayStyle.HLR || v3d.DisplayStyle == DisplayStyle.Wireframe);
+            if (!AgentPreviewPdfPolicy.ShouldExportPdf(is3D: view is View3D, isVector3D: isVector3D))
+                return null;
+            try {
+                if (view is ViewSchedule schedule)
+                    return ExportFramedSchedulePdf(doc, schedule, directory, baseName);
+                if (frame != null && frame.PaperKind == "arch_d" && frame.HasCrop && !doc.IsReadOnly)
+                    return ExportCroppedStandalonePdf(doc, view, directory, baseName, frame);
+                var options = BuildFramedPdfOptions(doc, view, baseName, frame);
+                if (!doc.Export(directory, new List<ElementId> { view.Id }, options))
+                    return null;
+                return AgentPreviewPdfPolicy.FindExportedPdf(directory, baseName);
+            }
+            catch (AgentException ex) when (ex.Code == "rollback_incomplete"
+                || !string.IsNullOrEmpty(ex.Details?["rollback_failure"]?.Value<string>())) {
+                throw;
+            }
+            catch (Exception ex) when (!string.IsNullOrEmpty(AgentCaptureGroup.RollbackFailureOf(ex))) {
+                throw;
+            }
+            catch (Exception) {
+                return null;
+            }
+#else
+            return null;
+#endif
+        }
+
+#if REVIT2022_OR_GREATER
+        private static string ExportFramedSchedulePdf(Document doc, ViewSchedule schedule, string directory, string baseName) {
+#if !(REVIT2021 || REVIT2022)
+            if (schedule.Definition.IsFilteredBySheet) return null;
+#endif
+            if (doc.IsReadOnly) return null;
+            return AgentCaptureGroup.Run(doc, "pyRevit Agent schedule diff pdf", () => {
+                var sheet = ViewSheet.Create(doc, ElementId.InvalidElementId);
+                var param = sheet.get_Parameter(BuiltInParameter.SHEET_SCHEDULED);
+                if (param != null && !param.IsReadOnly) param.Set(0);
+                ScheduleSheetInstance.Create(doc, sheet.Id, schedule.Id, XYZ.Zero);
+                return sheet;
+            }, target => {
+                var options = BuildPdfExportOptions(doc, target, baseName);
+                return doc.Export(directory, new List<ElementId> { target.Id }, options)
+                    ? AgentPreviewPdfPolicy.FindExportedPdf(directory, baseName)
+                    : null;
+            }, _ => "schedule diff export failed");
+        }
+
+        private static string ExportCroppedStandalonePdf(
+            Document doc, View view, string directory, string baseName, PreviewDiffFrame frame) {
+            return AgentCaptureGroup.Run(doc, "pyRevit Agent framed diff pdf", () => {
+                var target = ViewToEdit(doc, view);
+                var crop = target.CropBox;
+                crop.Min = new XYZ(frame.CropMinX, frame.CropMinY, crop.Min.Z);
+                crop.Max = new XYZ(frame.CropMaxX, frame.CropMaxY, crop.Max.Z);
+                target.CropBox = crop;
+                target.CropBoxActive = true;
+                return target;
+            }, target => {
+                var options = BuildFramedPdfOptions(doc, target, baseName, frame);
+                return doc.Export(directory, new List<ElementId> { target.Id }, options)
+                    ? AgentPreviewPdfPolicy.FindExportedPdf(directory, baseName)
+                    : null;
+            }, _ => "framed diff export failed");
+        }
+
+        private static PDFExportOptions BuildFramedPdfOptions(
+            Document doc, View view, string baseName, PreviewDiffFrame frame) {
+            if (frame == null || frame.PaperKind == "sheet")
+                return BuildPdfExportOptions(doc, view, baseName);
+            return new PDFExportOptions {
+                Combine = true,
+                FileName = baseName,
+                PaperFormat = ExportPaperFormat.ARCH_D,
+                PaperOrientation = frame.Landscape ? PageOrientationType.Landscape : PageOrientationType.Portrait,
+                PaperPlacement = PaperPlacementType.Center,
+                ZoomType = ZoomType.Zoom,
+                ZoomPercentage = Math.Max(5, Math.Min(100, frame.ZoomPercent)),
+                HideCropBoundaries = true,
+                HideReferencePlane = true,
+                HideScopeBoxes = true,
+                AlwaysUseRaster = false,
+                ExportQuality = PDFExportQualityType.DPI600,
+            };
+        }
+#endif
 
         /// <remarks>
         /// Best-effort vector PDF sibling for sharp architectural zoom; never fails the PNG capture.
@@ -916,7 +1007,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             return (style & WsExLayered) != 0 && (style & WsExTransparent) != 0;
         }
 
-        private static void ScaleDown(string path, int maxWidth, out int width, out int height) {
+        internal static void ScaleDown(string path, int maxWidth, out int width, out int height) {
             using (var original = Image.FromFile(path)) {
                 width = original.Width;
                 height = original.Height;

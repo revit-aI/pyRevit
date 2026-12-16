@@ -1,0 +1,460 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+
+using Autodesk.Revit.DB;
+using Autodesk.Revit.UI;
+
+using pyRevitLabs.Json;
+using pyRevitLabs.Json.Linq;
+
+namespace PyRevitLabs.PyRevit.Runtime.Agent {
+    internal sealed class PendingDiffCapture {
+        public JObject PrimaryCapture { get; set; }
+        public string PrimaryPdfPath { get; set; }
+        public string DocumentTitle { get; set; }
+        public List<PreviewDiffTarget> Targets { get; } = new List<PreviewDiffTarget>();
+        public List<long> AddedIds { get; set; }
+        public List<long> ModifiedIds { get; set; }
+        public List<long> DeletedIds { get; set; }
+    }
+
+    /// <summary>
+    /// Orchestrates paired Before/After vector PDF captures across ranked impacted views/sheets
+    /// around <see cref="AgentRunGuard.RollBack"/> and writes the local <c>.diff.json</c> sidecar.
+    /// </summary>
+    internal static class AgentPreviewDiffCapture {
+        private const int MaxIndexedAnnotations = 100000;
+        private const int AfterExportBudgetMs = 2500;
+        private const int TotalBeforeBudgetMs = 3500;
+        private const int MaxMetadataElements = 200;
+
+        public static PreRunViewIndex SnapshotBeforeRun(Document doc) {
+            var index = new PreRunViewIndex();
+            if (doc == null) return index;
+            try {
+                IndexViewsAndSheets(doc, index.Views, index.ViewToSheets);
+                IndexViewSpecificOwners(doc, index.ElementToOwnerView);
+            }
+            catch (Exception) {
+            }
+            return index;
+        }
+
+        public static PendingDiffCapture CaptureAfter(
+            UIApplication app, Document doc, AgentRunGuard guard, AgentPreviewCaptureOptions options,
+            PreRunViewIndex preIndex, AgentExportFolder captureFolder) {
+            if (doc == null || doc.IsReadOnly || !guard.HasOpenGroup)
+                return null;
+            try {
+                return RunAfterCapture(app, doc, guard, options, preIndex, captureFolder);
+            }
+            catch (AgentException ex) {
+                var failure = ex.Code == "rollback_incomplete"
+                    ? ex.Message
+                    : ex.Details?["rollback_failure"]?.Value<string>();
+                if (!string.IsNullOrEmpty(failure))
+                    guard.MarkCaptureRollbackFailed(failure);
+                return null;
+            }
+            catch (Exception ex) {
+                var failure = AgentCaptureGroup.RollbackFailureOf(ex);
+                if (!string.IsNullOrEmpty(failure))
+                    guard.MarkCaptureRollbackFailed(failure);
+                return null;
+            }
+        }
+
+        public static void CompleteBeforeAndWriteSidecar(Document doc, PendingDiffCapture pending) {
+            if (doc == null || pending == null || string.IsNullOrEmpty(pending.PrimaryPdfPath))
+                return;
+            if (!string.Equals(doc.Title, pending.DocumentTitle, StringComparison.Ordinal))
+                return;
+            var sw = Stopwatch.StartNew();
+            var dir = AgentPaths.CapturesDir;
+            Directory.CreateDirectory(dir);
+            foreach (var target in pending.Targets) {
+                if (sw.ElapsedMilliseconds > TotalBeforeBudgetMs && !string.IsNullOrEmpty(pending.Targets[0].BeforePdf))
+                    break;
+                CaptureBeforeForTarget(doc, target, dir, pending);
+            }
+            WriteSidecarAtomic(pending.PrimaryPdfPath, pending.Targets);
+        }
+
+        private static PendingDiffCapture RunAfterCapture(
+            UIApplication app, Document doc, AgentRunGuard guard, AgentPreviewCaptureOptions options,
+            PreRunViewIndex preIndex, AgentExportFolder captureFolder) {
+            var afterViews = new Dictionary<long, PreRunViewMeta>();
+            var afterHosts = new Dictionary<long, List<long>>();
+            IndexViewsAndSheets(doc, afterViews, afterHosts);
+            var targets = AgentPreviewDiffPlanner.RankTargets(BuildRankInput(app, doc, guard, options, preIndex, afterViews, afterHosts));
+            if (targets.Count == 0)
+                return null;
+            return ExportAfterTargets(app, doc, guard, options, preIndex, captureFolder, targets);
+        }
+
+        private static DiffRankInput BuildRankInput(
+            UIApplication app, Document doc, AgentRunGuard guard, AgentPreviewCaptureOptions options,
+            PreRunViewIndex preIndex, Dictionary<long, PreRunViewMeta> afterViews, Dictionary<long, List<long>> afterHosts) {
+            var active = app.ActiveUIDocument?.ActiveView;
+            return new DiffRankInput {
+                ExplicitViewSelector = options.IsAuto ? null : options.View,
+                ExplicitViewId = ResolveExplicitViewId(app, doc, options),
+                ActiveViewId = active != null ? (long?)AgentIds.ToValue(active.Id) : null,
+                ActiveViewPrintable = AgentPreviewCapture.IsPrintable(active),
+                AfterChanged = AgentPreviewCapture.DescribeChanged(doc, guard.Changes),
+                DeletedIds = guard.Changes.DeletedIds.Select(AgentIds.ToValue).ToList(),
+                PreIndex = preIndex,
+                AfterViews = afterViews,
+                AfterViewToSheets = afterHosts,
+                MaxViews = options.MaxViews,
+            };
+        }
+
+        private static long? ResolveExplicitViewId(UIApplication app, Document doc, AgentPreviewCaptureOptions options) {
+            if (options.IsAuto || string.Equals(options.View, "3d", StringComparison.OrdinalIgnoreCase))
+                return null;
+            try {
+                var v = AgentCapture.ResolveView(doc, app.ActiveUIDocument, options.View);
+                return v != null ? (long?)AgentIds.ToValue(v.Id) : null;
+            }
+            catch (Exception) {
+                return null;
+            }
+        }
+
+        private static PendingDiffCapture ExportAfterTargets(
+            UIApplication app, Document doc, AgentRunGuard guard, AgentPreviewCaptureOptions options,
+            PreRunViewIndex preIndex, AgentExportFolder captureFolder, List<PreviewDiffTarget> targets) {
+            var dir = AgentPaths.CapturesDir;
+            Directory.CreateDirectory(dir);
+            var folder = captureFolder ?? new AgentExportFolder(dir);
+            var pending = new PendingDiffCapture {
+                DocumentTitle = doc.Title,
+                AddedIds = guard.Changes.AddedIds.Select(AgentIds.ToValue).ToList(),
+                ModifiedIds = guard.Changes.ModifiedIds.Select(AgentIds.ToValue).ToList(),
+                DeletedIds = guard.Changes.DeletedIds.Select(AgentIds.ToValue).ToList(),
+            };
+            var sw = Stopwatch.StartNew();
+            using (guard.SuspendForCapture(folder)) {
+                for (int i = 0; i < targets.Count; i++) {
+                    if (i > 0 && sw.ElapsedMilliseconds > AfterExportBudgetMs) break;
+                    ExportOneAfter(doc, targets[i], i == 0, dir, preIndex, pending);
+                }
+            }
+            return pending.PrimaryCapture != null ? pending : null;
+        }
+
+        private static void ExportOneAfter(
+            Document doc, PreviewDiffTarget target, bool isPrimary, string dir,
+            PreRunViewIndex preIndex, PendingDiffCapture pending) {
+            var view = LookupLiveView(doc, target.ViewId);
+            if (view == null || !AgentPreviewCapture.IsPrintable(view)) return;
+            target.Frame = ComputeFrame(doc, view, preIndex);
+            var stem = DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 6);
+            var pdfPath = AgentCapture.ExportFramedVectorPdf(doc, view, dir, stem, target.Frame);
+            if (string.IsNullOrEmpty(pdfPath)) return;
+            target.AfterPdf = pdfPath;
+            CollectElementMetadata(doc, view, target, pending.AddedIds, "added", isBefore: false);
+            CollectElementMetadata(doc, view, target, pending.ModifiedIds, "modified", isBefore: false);
+            if (isPrimary) {
+                var pngPath = ExportPrimaryPng(doc, view, dir, stem);
+                if (pngPath == null) return;
+                pending.PrimaryPdfPath = pdfPath;
+                pending.PrimaryCapture = BuildPrimaryCaptureJson(view, pngPath, pdfPath);
+            }
+            pending.Targets.Add(target);
+        }
+
+        private static string ExportPrimaryPng(Document doc, View view, string dir, string stem) {
+            try {
+                if (view is ViewSchedule schedule) {
+                    var req = AgentCapture.Parse(new JObject { ["view"] = AgentIds.ToValue(schedule.Id).ToString(), ["mode"] = "export" });
+                    return AgentCapture.ExportPng(doc, view, dir, stem, req.Width);
+                }
+                return AgentCapture.ExportPng(doc, view, dir, stem, 1600);
+            }
+            catch (Exception) {
+                return null;
+            }
+        }
+
+        private static JObject BuildPrimaryCaptureJson(View view, string pngPath, string pdfPath) {
+            AgentCapture.ScaleDown(pngPath, 1600, out var w, out var h);
+            return new JObject {
+                ["mode"] = "export",
+                ["view"] = new JObject {
+                    ["id"] = AgentIds.ToValue(view.Id),
+                    ["name"] = view.Name,
+                    ["type"] = view.ViewType.ToString(),
+                },
+                ["path"] = pngPath,
+                ["pdf_path"] = pdfPath,
+                ["width"] = w,
+                ["height"] = h,
+                ["image_base64"] = Convert.ToBase64String(File.ReadAllBytes(pngPath)),
+            };
+        }
+
+        private static void CaptureBeforeForTarget(
+            Document doc, PreviewDiffTarget target, string dir, PendingDiffCapture pending) {
+            var view = LookupLiveView(doc, target.ViewId);
+            if (view == null || !AgentPreviewCapture.IsPrintable(view)) return;
+            var stem = DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 6) + "-before";
+            var pdfPath = AgentCapture.ExportFramedVectorPdf(doc, view, dir, stem, target.Frame);
+            if (!string.IsNullOrEmpty(pdfPath))
+                target.BeforePdf = pdfPath;
+            CollectElementMetadata(doc, view, target, pending.DeletedIds, "removed", isBefore: true);
+            CollectElementMetadata(doc, view, target, pending.ModifiedIds, "modified", isBefore: true);
+        }
+
+        private static PreviewDiffFrame ComputeFrame(Document doc, View view, PreRunViewIndex preIndex) {
+            if (view is ViewSheet sheet)
+                return ComputeSheetFrame(doc, sheet);
+            if (view is ViewSchedule)
+                return null;
+            PreRunViewMeta pre = null;
+            preIndex?.Views.TryGetValue(AgentIds.ToValue(view.Id), out pre);
+            return ComputeStandaloneFrame(view, pre);
+        }
+
+        private static PreviewDiffFrame ComputeSheetFrame(Document doc, ViewSheet sheet) {
+            var tb = new FilteredElementCollector(doc, sheet.Id)
+                .OfCategory(BuiltInCategory.OST_TitleBlocks)
+                .WhereElementIsNotElementType()
+                .FirstOrDefault();
+            var bb = tb?.get_BoundingBox(sheet);
+            if (bb != null)
+                return AgentPreviewDiffMath.ComputeSheetFrame(bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y);
+            var outline = sheet.Outline;
+            return AgentPreviewDiffMath.ComputeSheetFrame(outline.Min.U, outline.Min.V, outline.Max.U, outline.Max.V);
+        }
+
+        private static PreviewDiffFrame ComputeStandaloneFrame(View view, PreRunViewMeta pre) {
+            var cb = view.CropBox;
+            if (cb == null) return null;
+            var split = IsSplitCrop(view);
+            var minX = cb.Min.X;
+            var minY = cb.Min.Y;
+            var maxX = cb.Max.X;
+            var maxY = cb.Max.Y;
+            if (pre != null && pre.CropMaxX > pre.CropMinX && pre.CropMaxY > pre.CropMinY) {
+                minX = Math.Min(minX, pre.CropMinX);
+                minY = Math.Min(minY, pre.CropMinY);
+                maxX = Math.Max(maxX, pre.CropMaxX);
+                maxY = Math.Max(maxY, pre.CropMaxY);
+            }
+            var canLockCrop = !split && !(view is View3D);
+            return AgentPreviewDiffMath.ComputeStandaloneFrame(minX, minY, maxX, maxY, view.Scale, canLockCrop);
+        }
+
+        private static bool IsSplitCrop(View view) {
+            try {
+                var mgr = view.GetCropRegionShapeManager();
+                return mgr != null && (mgr.Split || mgr.ShapeSet);
+            }
+            catch (Exception) {
+                return true;
+            }
+        }
+
+        private static void CollectElementMetadata(
+            Document doc, View view, PreviewDiffTarget target, List<long> ids, string op, bool isBefore) {
+            if (ids == null || ids.Count == 0) return;
+            var byId = target.Changes.ToDictionary(c => c.ElementId);
+            int count = 0;
+            foreach (var rawId in ids) {
+                if (++count > MaxMetadataElements) break;
+                var el = doc.GetElement(AgentIds.FromValue(rawId));
+                if (el == null) continue;
+                var rect = ProjectElementRect(doc, view, el, target.Frame);
+                if (!byId.TryGetValue(rawId, out var change)) {
+                    if (rect == null && !BelongsToView(doc, view, el)) continue;
+                    change = new PreviewDiffChange {
+                        ElementId = rawId,
+                        Operation = op,
+                        Category = el.Category?.Name ?? "",
+                        Label = ElementLabel(el),
+                    };
+                    target.Changes.Add(change);
+                    byId[rawId] = change;
+                }
+                if (isBefore && rect != null) change.BeforeRect = rect;
+                if (!isBefore && rect != null) change.AfterRect = rect;
+            }
+        }
+
+        private static bool BelongsToView(Document doc, View view, Element el) {
+            if (el.OwnerViewId == view.Id) return true;
+            if (view is ViewSheet sheet) {
+                foreach (var vpId in sheet.GetAllViewports()) {
+                    if (doc.GetElement(vpId) is Viewport vp && vp.ViewId == el.OwnerViewId)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private static PreviewDiffRect ProjectElementRect(Document doc, View view, Element el, PreviewDiffFrame frame) {
+#if REVIT2022_OR_GREATER && !REVIT2022
+            if (frame == null) return null;
+            try {
+                if (view is ViewSheet sheet)
+                    return ProjectOnSheet(doc, sheet, el, frame);
+                return ProjectOnView(view, el, frame);
+            }
+            catch (Exception) {
+                return null;
+            }
+#else
+            return null;
+#endif
+        }
+
+#if REVIT2022_OR_GREATER && !REVIT2022
+        private static PreviewDiffRect ProjectOnView(View view, Element el, PreviewDiffFrame frame) {
+            var bb = el.get_BoundingBox(view);
+            if (bb == null) return null;
+            var xforms = view.GetModelToProjectionTransforms();
+            if (xforms == null || xforms.Count == 0) return null;
+            var xform = xforms[0].GetModelToProjectionTransform();
+            return ProjectTransformedBox(bb, p => xform.OfPoint(p), frame);
+        }
+
+        private static PreviewDiffRect ProjectOnSheet(Document doc, ViewSheet sheet, Element el, PreviewDiffFrame frame) {
+            if (el.OwnerViewId == sheet.Id) {
+                var sbb = el.get_BoundingBox(sheet);
+                return sbb == null ? null : AgentPreviewDiffMath.ProjectToNormalized(sbb.Min.X, sbb.Min.Y, sbb.Max.X, sbb.Max.Y, frame);
+            }
+            foreach (var vpId in sheet.GetAllViewports()) {
+                if (!(doc.GetElement(vpId) is Viewport vp)) continue;
+                if (!(doc.GetElement(vp.ViewId) is View vpView)) continue;
+                var bb = el.get_BoundingBox(vpView);
+                if (bb == null) continue;
+                var xforms = vpView.GetModelToProjectionTransforms();
+                if (xforms == null || xforms.Count == 0) continue;
+                var toProj = xforms[0].GetModelToProjectionTransform();
+                var toSheet = vp.GetProjectionToSheetTransform();
+                var rect = ProjectTransformedBox(bb, p => toSheet.OfPoint(toProj.OfPoint(p)), frame);
+                if (rect != null) return rect;
+            }
+            return null;
+        }
+
+        private static PreviewDiffRect ProjectTransformedBox(BoundingBoxXYZ bb, Func<XYZ, XYZ> map, PreviewDiffFrame frame) {
+            var tr = bb.Transform ?? Transform.Identity;
+            double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+            foreach (var cx in new[] { bb.Min.X, bb.Max.X })
+            foreach (var cy in new[] { bb.Min.Y, bb.Max.Y })
+            foreach (var cz in new[] { bb.Min.Z, bb.Max.Z }) {
+                var p = map(tr.OfPoint(new XYZ(cx, cy, cz)));
+                if (p.X < minX) minX = p.X;
+                if (p.Y < minY) minY = p.Y;
+                if (p.X > maxX) maxX = p.X;
+                if (p.Y > maxY) maxY = p.Y;
+            }
+            return AgentPreviewDiffMath.ProjectToNormalized(minX, minY, maxX, maxY, frame);
+        }
+#endif
+
+        private static string ElementLabel(Element el) {
+            var mark = el.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.AsString()?.Trim();
+            if (!string.IsNullOrEmpty(mark)) return mark;
+            var num = el.get_Parameter(BuiltInParameter.ROOM_NUMBER)?.AsString()?.Trim();
+            if (!string.IsNullOrEmpty(num)) return num;
+            if (!string.IsNullOrWhiteSpace(el.Name)) return el.Name.Trim();
+            return el.Category?.Name ?? $"Element {AgentIds.ToValue(el.Id)}";
+        }
+
+        private static void IndexViewsAndSheets(
+            Document doc, Dictionary<long, PreRunViewMeta> views, Dictionary<long, List<long>> viewToSheets) {
+            foreach (var view in new FilteredElementCollector(doc).OfClass(typeof(View)).Cast<View>()) {
+                if (view.IsTemplate) continue;
+                var meta = BuildViewMeta(view);
+                views[meta.ViewId] = meta;
+            }
+            foreach (var vp in new FilteredElementCollector(doc).OfClass(typeof(Viewport)).Cast<Viewport>())
+                AddHost(viewToSheets, AgentIds.ToValue(vp.ViewId), AgentIds.ToValue(vp.SheetId));
+            foreach (var si in new FilteredElementCollector(doc).OfClass(typeof(ScheduleSheetInstance)).Cast<ScheduleSheetInstance>())
+                AddHost(viewToSheets, AgentIds.ToValue(si.ScheduleId), AgentIds.ToValue(si.OwnerViewId));
+        }
+
+        private static PreRunViewMeta BuildViewMeta(View view) {
+            var sheet = view as ViewSheet;
+            var cb = TryCropBox(view);
+            return new PreRunViewMeta {
+                ViewId = AgentIds.ToValue(view.Id),
+                Name = view.Name,
+                SheetNumber = sheet?.SheetNumber,
+                Kind = ViewKindName(view),
+                Printable = AgentPreviewCapture.IsPrintable(view),
+                IsSheet = sheet != null,
+                IsSchedule = view is ViewSchedule,
+                CropActive = cb != null && view.CropBoxActive,
+                CropSplit = cb != null && IsSplitCrop(view),
+                Scale = view.Scale,
+                CropMinX = cb?.Min.X ?? 0,
+                CropMinY = cb?.Min.Y ?? 0,
+                CropMaxX = cb?.Max.X ?? 0,
+                CropMaxY = cb?.Max.Y ?? 0,
+            };
+        }
+
+        private static BoundingBoxXYZ TryCropBox(View view) {
+            if (view is ViewSheet || view is ViewSchedule) return null;
+            try { return view.CropBox; }
+            catch (Exception) { return null; }
+        }
+
+        private static string ViewKindName(View view) {
+            if (view is ViewSheet) return "sheet";
+            if (view is ViewSchedule) return "schedule";
+            if (view is ViewPlan) return "plan";
+            if (view is ViewSection) return view.ViewType == ViewType.Elevation ? "elevation" : "section";
+            if (view is View3D) return "3d";
+            return "view";
+        }
+
+        private static void IndexViewSpecificOwners(Document doc, Dictionary<long, long> map) {
+            int seen = 0;
+            foreach (var el in new FilteredElementCollector(doc).WhereElementIsNotElementType()) {
+                var owner = el.OwnerViewId;
+                if (owner == null || owner == ElementId.InvalidElementId) continue;
+                map[AgentIds.ToValue(el.Id)] = AgentIds.ToValue(owner);
+                if (++seen >= MaxIndexedAnnotations) break;
+            }
+        }
+
+        private static void AddHost(Dictionary<long, List<long>> map, long viewId, long sheetId) {
+            if (!map.TryGetValue(viewId, out var list)) {
+                list = new List<long>();
+                map[viewId] = list;
+            }
+            if (!list.Contains(sheetId)) list.Add(sheetId);
+        }
+
+        private static View LookupLiveView(Document doc, long? viewId) {
+            if (!viewId.HasValue) return null;
+            try { return doc.GetElement(AgentIds.FromValue(viewId.Value)) as View; }
+            catch (Exception) { return null; }
+        }
+
+        private static void WriteSidecarAtomic(string primaryPdfPath, List<PreviewDiffTarget> targets) {
+            var sidecarPath = AgentPreviewDiffMath.SidecarPathFor(primaryPdfPath);
+            if (string.IsNullOrEmpty(sidecarPath)) return;
+            var temp = sidecarPath + ".tmp";
+            try {
+                var json = AgentPreviewDiffMath.BuildSidecarJson(0, targets).ToString(Formatting.None);
+                File.WriteAllText(temp, json, new UTF8Encoding(false));
+                if (File.Exists(sidecarPath)) File.Replace(temp, sidecarPath, null);
+                else File.Move(temp, sidecarPath);
+            }
+            catch (Exception) {
+                try { if (File.Exists(temp)) File.Delete(temp); } catch (Exception) { }
+            }
+        }
+    }
+}

@@ -56,6 +56,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
     /// </summary>
     internal sealed class AgentPreviewCaptureOptions {
         public const int MaxElements = 20000;
+        public const int DefaultMaxViews = 5;
+        public const int MaxAllowedViews = 5;
 
         private static readonly string[] PassthroughKeys = {
             "direction", "width", "detail_level", "display_style", "eye", "target", "section",
@@ -70,6 +72,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         public string Mode { get; private set; }
         public bool UseChangedElements { get; private set; }
         public JArray ExplicitElements { get; private set; }
+        public bool Diff { get; private set; }
+        public int MaxViews { get; private set; }
 
         public bool IsAuto => string.Equals(View, "auto", StringComparison.OrdinalIgnoreCase);
 
@@ -82,12 +86,16 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             var view = ParseView(obj);
             ValidateCombination(obj, mode, view);
             ParseElements(obj["elements"], view, out var useChanged, out var explicitIds);
+            var diff = ParseDiff(obj["diff"]);
+            var maxViews = ParseMaxViews(obj["max_views"]);
             return new AgentPreviewCaptureOptions {
                 Raw = (JObject)obj.DeepClone(),
                 View = view,
                 Mode = mode,
                 UseChangedElements = useChanged,
                 ExplicitElements = explicitIds,
+                Diff = diff,
+                MaxViews = maxViews,
             };
         }
 
@@ -228,6 +236,25 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 return;
             }
             throw new AgentException("invalid_params", "'preview_capture.elements' must be 'changed' or an array of element ids.");
+        }
+
+        private static bool ParseDiff(JToken token) {
+            if (token == null || token.Type == JTokenType.Null)
+                return false;
+            if (token.Type != JTokenType.Boolean)
+                throw new AgentException("invalid_params", "'preview_capture.diff' must be a boolean.");
+            return token.Value<bool>();
+        }
+
+        private static int ParseMaxViews(JToken token) {
+            if (token == null || token.Type == JTokenType.Null)
+                return DefaultMaxViews;
+            if (token.Type != JTokenType.Integer)
+                throw new AgentException("invalid_params", $"'preview_capture.max_views' must be an integer between 1 and {MaxAllowedViews}.");
+            var val = token.Value<int>();
+            if (val < 1 || val > MaxAllowedViews)
+                throw new AgentException("invalid_params", $"'preview_capture.max_views' must be between 1 and {MaxAllowedViews}.");
+            return val;
         }
     }
 

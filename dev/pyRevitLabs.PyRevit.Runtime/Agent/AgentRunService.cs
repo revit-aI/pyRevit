@@ -233,9 +233,13 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
 
                 timings.Lap("prepare");
                 AgentExportFolder captureExportFolder = null;
+                PreRunViewIndex preRunViewIndex = null;
+                PendingDiffCapture pendingDiff = null;
                 if (request.PreviewCapture != null) {
                     Directory.CreateDirectory(AgentPaths.CapturesDir);
                     captureExportFolder = new AgentExportFolder(AgentPaths.CapturesDir);
+                    if (request.PreviewCapture.Diff && doc != null)
+                        preRunViewIndex = AgentPreviewDiffCapture.SnapshotBeforeRun(doc);
                 }
                 var guard = new AgentRunGuard(app, doc);
                 using (guard) {
@@ -273,8 +277,14 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                         timings.Lap("decide");
                         JObject previewCapture = null;
                         if (verdict == AgentRunVerdict.DryRunRolledBack && request.PreviewCapture != null) {
-                            previewCapture = AgentPreviewCapture.Capture(
-                                app, doc, guard, request.PreviewCapture, captureExportFolder);
+                            if (request.PreviewCapture.Diff) {
+                                pendingDiff = AgentPreviewDiffCapture.CaptureAfter(
+                                    app, doc, guard, request.PreviewCapture, preRunViewIndex, captureExportFolder);
+                                previewCapture = pendingDiff?.PrimaryCapture;
+                            }
+                            if (previewCapture == null)
+                                previewCapture = AgentPreviewCapture.Capture(
+                                    app, doc, guard, request.PreviewCapture, captureExportFolder);
                             timings.Lap("preview_capture");
                         }
                         verdict = CarryOut(verdict, guard, context, uidoc, request, runId, exitCode, changes, highlight, timings);
@@ -319,6 +329,25 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                     if (lostByRollback != null) {
                         logger.Error("Agent run {0}: {1}", runId, lostByRollback);
                         warnings.Add(lostByRollback);
+                    }
+                    else if (pendingDiff != null && response.Value<string>("decision") == "rolled_back") {
+                        try {
+                            AgentPreviewDiffCapture.CompleteBeforeAndWriteSidecar(doc, pendingDiff);
+                            timings.Lap("preview_diff_before");
+                        }
+                        catch (Exception ex) {
+                            var failure = ex is AgentException aex && aex.Code == "rollback_incomplete"
+                                ? aex.Message
+                                : AgentCaptureGroup.RollbackFailureOf(ex);
+                            if (!string.IsNullOrEmpty(failure)) {
+                                response["status"] = "error";
+                                response["decision"] = "rollback_incomplete";
+                                response["rollback_failure"] = failure;
+                                SetErrorIfMissing(context, "rollback_incomplete",
+                                    "The host could not roll back a temporary preview capture, so its changes may remain in the active document. "
+                                    + "Ask the user to undo them in Revit or close the document without saving.");
+                            }
+                        }
                     }
                 }
                 try {
