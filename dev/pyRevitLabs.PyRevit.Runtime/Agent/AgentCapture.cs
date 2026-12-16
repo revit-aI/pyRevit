@@ -439,6 +439,86 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 ?? throw new AgentException("capture_failed", $"Revit did not write an image for view '{view.Name}'.");
         }
 
+        internal static string ExportFramed3DPng(
+            Document doc, string directory, string baseName, PreviewDiff3DFrame frame) {
+            if (doc == null || doc.IsReadOnly || frame == null)
+                return null;
+            try {
+                return AgentCaptureGroup.Run(
+                    doc,
+                    "pyRevit Agent framed 3d diff",
+                    () => CreateFramed3DView(doc, frame),
+                    target => ExportPng(doc, target, directory, baseName, frame.Width),
+                    _ => "framed 3d diff export failed");
+            }
+            catch (AgentException ex) when (ex.Code == "rollback_incomplete"
+                || !string.IsNullOrEmpty(ex.Details?["rollback_failure"]?.Value<string>())) {
+                throw;
+            }
+            catch (Exception ex) when (!string.IsNullOrEmpty(AgentCaptureGroup.RollbackFailureOf(ex))) {
+                throw;
+            }
+            catch (Exception) {
+                return null;
+            }
+        }
+
+        private static View3D CreateFramed3DView(Document doc, PreviewDiff3DFrame frame) {
+            var viewType = FindViewType(doc, ViewFamily.ThreeDimensional);
+            var view = View3D.CreateIsometric(doc, viewType.Id);
+            var dirKey = !string.IsNullOrEmpty(frame.Direction) && Directions.ContainsKey(frame.Direction)
+                ? frame.Direction
+                : "southeast";
+            var direction = Directions[dirKey];
+            var center = new XYZ(
+                (frame.MinX + frame.MaxX) * 0.5,
+                (frame.MinY + frame.MaxY) * 0.5,
+                (frame.MinZ + frame.MaxZ) * 0.5);
+            view.SetOrientation(Orientation(center - direction.Normalize().Multiply(1000), direction));
+            var box = new BoundingBoxXYZ {
+                Min = new XYZ(frame.MinX, frame.MinY, frame.MinZ),
+                Max = new XYZ(frame.MaxX, frame.MaxY, frame.MaxZ),
+            };
+            view.SetSectionBox(box);
+            view.IsSectionBoxActive = true;
+            HideSectionBox(doc, view);
+            var detail = !string.IsNullOrEmpty(frame.DetailLevel) && DetailLevels.ContainsKey(frame.DetailLevel)
+                ? frame.DetailLevel
+                : "medium";
+            var style = !string.IsNullOrEmpty(frame.DisplayStyle) && DisplayStyles.ContainsKey(frame.DisplayStyle)
+                ? frame.DisplayStyle
+                : "shaded_edges";
+            ApplyDisplay(view, detail, style);
+            ShowModelOnly(doc, view);
+            doc.Regenerate();
+            LockCropBoxToBounds(view, box);
+            return view;
+        }
+
+        private static void LockCropBoxToBounds(View3D view, BoundingBoxXYZ worldBox) {
+            var crop = view.CropBox;
+            var toCrop = crop.Transform.Inverse;
+            double minX = double.MaxValue, minY = double.MaxValue;
+            double maxX = double.MinValue, maxY = double.MinValue;
+            foreach (var corner in Corners(worldBox)) {
+                var local = toCrop.OfPoint(corner);
+                if (local.X < minX) minX = local.X;
+                if (local.Y < minY) minY = local.Y;
+                if (local.X > maxX) maxX = local.X;
+                if (local.Y > maxY) maxY = local.Y;
+            }
+            if (maxX <= minX || maxY <= minY) return;
+            var padX = (maxX - minX) * 0.04;
+            var padY = (maxY - minY) * 0.04;
+            view.CropBox = new BoundingBoxXYZ {
+                Transform = crop.Transform,
+                Min = new XYZ(minX - padX, minY - padY, crop.Min.Z),
+                Max = new XYZ(maxX + padX, maxY + padY, crop.Max.Z),
+            };
+            view.CropBoxActive = true;
+            view.CropBoxVisible = false;
+        }
+
         internal static string ExportFramedVectorPdf(
             Document doc, View view, string directory, string baseName, PreviewDiffFrame frame) {
 #if REVIT2022_OR_GREATER
