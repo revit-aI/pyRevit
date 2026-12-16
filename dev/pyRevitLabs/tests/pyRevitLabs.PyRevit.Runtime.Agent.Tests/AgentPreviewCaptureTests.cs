@@ -348,6 +348,54 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
         }
 
         [Fact]
+        public void DiffPlannerMatchesModel3DElementsToLevelFloorPlanAndHostingSheet() {
+            var pre = new PreRunViewIndex();
+            pre.Views[10] = new PreRunViewMeta {
+                ViewId = 10, Name = "L4", Kind = "plan", Printable = true, IsFloorPlan = true, LevelId = 400,
+                CropActive = true, HasWorldBounds = true, WorldMinX = 0, WorldMinY = 0, WorldMaxX = 100, WorldMaxY = 100,
+            };
+            pre.Views[11] = new PreRunViewMeta {
+                ViewId = 11, Name = "L4 RCP", Kind = "plan", Printable = true, IsFloorPlan = false, LevelId = 400,
+            };
+            pre.Views[20] = new PreRunViewMeta {
+                ViewId = 20, Name = "Level 4 Plan", SheetNumber = "A104", Kind = "sheet", Printable = true, IsSheet = true,
+            };
+            pre.AddSheetHost(10, 20);
+            pre.ElementToLevel[888] = 400;
+
+            var afterHosts = new System.Collections.Generic.Dictionary<long, System.Collections.Generic.List<long>> {
+                [10] = new System.Collections.Generic.List<long> { 20 },
+            };
+
+            var addedWall = AgentPreviewDiffPlanner.RankTargets(new DiffRankInput {
+                ActiveViewId = 99,
+                ActiveViewPrintable = true,
+                AfterChanged = new[] {
+                    new PreviewElementInfo { Id = 701, IsAdded = true, IsModel3D = true, LevelId = 400, CenterX = 50, CenterY = 50 },
+                },
+                PreIndex = pre,
+                AfterViews = new System.Collections.Generic.Dictionary<long, PreRunViewMeta>(pre.Views),
+                AfterViewToSheets = afterHosts,
+                MaxViews = 5,
+            });
+            Assert.NotEmpty(addedWall);
+            Assert.Equal(20, addedWall[0].ViewId);
+            Assert.Equal("A104 · Level 4 Plan", addedWall[0].Label);
+
+            var deletedDoor = AgentPreviewDiffPlanner.RankTargets(new DiffRankInput {
+                ActiveViewId = 99,
+                ActiveViewPrintable = true,
+                DeletedIds = new long[] { 888 },
+                PreIndex = pre,
+                AfterViews = new System.Collections.Generic.Dictionary<long, PreRunViewMeta>(pre.Views),
+                AfterViewToSheets = afterHosts,
+                MaxViews = 5,
+            });
+            Assert.NotEmpty(deletedDoor);
+            Assert.Equal(20, deletedDoor[0].ViewId);
+        }
+
+        [Fact]
         public void DiffMathComputesStandaloneFrameAndNormalizedProjection() {
             var frame = AgentPreviewDiffMath.ComputeStandaloneFrame(-120, -100, 120, 100, 96, hasCrop: true);
             Assert.True(frame.Landscape);

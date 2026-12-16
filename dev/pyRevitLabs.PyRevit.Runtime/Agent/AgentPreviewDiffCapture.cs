@@ -37,7 +37,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             if (doc == null) return index;
             try {
                 IndexViewsAndSheets(doc, index.Views, index.ViewToSheets);
-                IndexViewSpecificOwners(doc, index.ElementToOwnerView);
+                IndexElementsBeforeRun(doc, index);
             }
             catch (Exception) {
             }
@@ -269,7 +269,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             foreach (var rawId in ids) {
                 if (++count > MaxMetadataElements) break;
                 var el = doc.GetElement(AgentIds.FromValue(rawId));
-                if (el == null) continue;
+                if (el == null || el.Category == null) continue;
                 var rect = ProjectElementRect(doc, view, el, target.Frame);
                 if (!byId.TryGetValue(rawId, out var change)) {
                     if (rect == null && !BelongsToView(doc, view, el)) continue;
@@ -332,6 +332,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             foreach (var vpId in sheet.GetAllViewports()) {
                 if (!(doc.GetElement(vpId) is Viewport vp)) continue;
                 if (!(doc.GetElement(vp.ViewId) is View vpView)) continue;
+                if (!IsViewportEligibleForElement(vpView, el)) continue;
                 var bb = el.get_BoundingBox(vpView);
                 if (bb == null) continue;
                 var xforms = vpView.GetModelToProjectionTransforms();
@@ -342,6 +343,17 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 if (rect != null) return rect;
             }
             return null;
+        }
+
+        private static bool IsViewportEligibleForElement(View vpView, Element el) {
+            if (el.OwnerViewId != null && el.OwnerViewId != ElementId.InvalidElementId)
+                return el.OwnerViewId == vpView.Id;
+            if (vpView is ViewPlan vpPlan && vpPlan.GenLevel != null) {
+                var elLevel = AgentPreviewCapture.ResolveModelLevelId(el);
+                if (elLevel.HasValue && elLevel.Value != AgentIds.ToValue(vpPlan.GenLevel.Id))
+                    return false;
+            }
+            return true;
         }
 
         private static PreviewDiffRect ProjectTransformedBox(BoundingBoxXYZ bb, Func<XYZ, XYZ> map, PreviewDiffFrame frame) {
@@ -384,8 +396,10 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
 
         private static PreRunViewMeta BuildViewMeta(View view) {
             var sheet = view as ViewSheet;
+            var plan = view as ViewPlan;
             var cb = TryCropBox(view);
-            return new PreRunViewMeta {
+            var level = plan?.GenLevel;
+            var meta = new PreRunViewMeta {
                 ViewId = AgentIds.ToValue(view.Id),
                 Name = view.Name,
                 SheetNumber = sheet?.SheetNumber,
@@ -393,6 +407,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 Printable = AgentPreviewCapture.IsPrintable(view),
                 IsSheet = sheet != null,
                 IsSchedule = view is ViewSchedule,
+                IsFloorPlan = view.ViewType == ViewType.FloorPlan,
+                LevelId = level != null ? (long?)AgentIds.ToValue(level.Id) : null,
                 CropActive = cb != null && view.CropBoxActive,
                 CropSplit = cb != null && IsSplitCrop(view),
                 Scale = view.Scale,
@@ -401,6 +417,28 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 CropMaxX = cb?.Max.X ?? 0,
                 CropMaxY = cb?.Max.Y ?? 0,
             };
+            PopulateWorldCropBounds(meta, cb);
+            return meta;
+        }
+
+        private static void PopulateWorldCropBounds(PreRunViewMeta meta, BoundingBoxXYZ cb) {
+            if (cb == null) return;
+            var tr = cb.Transform ?? Transform.Identity;
+            double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+            foreach (var x in new[] { cb.Min.X, cb.Max.X })
+            foreach (var y in new[] { cb.Min.Y, cb.Max.Y })
+            foreach (var z in new[] { cb.Min.Z, cb.Max.Z }) {
+                var p = tr.OfPoint(new XYZ(x, y, z));
+                if (p.X < minX) minX = p.X;
+                if (p.Y < minY) minY = p.Y;
+                if (p.X > maxX) maxX = p.X;
+                if (p.Y > maxY) maxY = p.Y;
+            }
+            meta.HasWorldBounds = maxX > minX && maxY > minY;
+            meta.WorldMinX = minX;
+            meta.WorldMinY = minY;
+            meta.WorldMaxX = maxX;
+            meta.WorldMaxY = maxY;
         }
 
         private static BoundingBoxXYZ TryCropBox(View view) {
@@ -418,12 +456,18 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             return "view";
         }
 
-        private static void IndexViewSpecificOwners(Document doc, Dictionary<long, long> map) {
+        private static void IndexElementsBeforeRun(Document doc, PreRunViewIndex index) {
             int seen = 0;
             foreach (var el in new FilteredElementCollector(doc).WhereElementIsNotElementType()) {
                 var owner = el.OwnerViewId;
-                if (owner == null || owner == ElementId.InvalidElementId) continue;
-                map[AgentIds.ToValue(el.Id)] = AgentIds.ToValue(owner);
+                if (owner != null && owner != ElementId.InvalidElementId) {
+                    index.ElementToOwnerView[AgentIds.ToValue(el.Id)] = AgentIds.ToValue(owner);
+                }
+                else {
+                    var levelId = AgentPreviewCapture.ResolveModelLevelId(el);
+                    if (levelId.HasValue)
+                        index.ElementToLevel[AgentIds.ToValue(el.Id)] = levelId.Value;
+                }
                 if (++seen >= MaxIndexedAnnotations) break;
             }
         }
