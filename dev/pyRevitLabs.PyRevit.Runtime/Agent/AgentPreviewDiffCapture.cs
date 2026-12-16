@@ -14,7 +14,7 @@ using pyRevitLabs.Json.Linq;
 namespace PyRevitLabs.PyRevit.Runtime.Agent {
     internal sealed class PendingDiffCapture {
         public JObject PrimaryCapture { get; set; }
-        public string PrimaryPdfPath { get; set; }
+        public string PrimaryAnchorPath { get; set; }
         public string DocumentTitle { get; set; }
         public List<PreviewDiffTarget> Targets { get; } = new List<PreviewDiffTarget>();
         public List<long> AddedIds { get; set; }
@@ -23,13 +23,14 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
     }
 
     /// <summary>
-    /// Orchestrates paired Before/After vector PDF captures across ranked impacted views/sheets
-    /// around <see cref="AgentRunGuard.RollBack"/> and writes the local <c>.diff.json</c> sidecar.
+    /// Orchestrates paired Before/After vector PDF and framed shaded 3D PNG captures across ranked
+    /// impacted views/sheets around <see cref="AgentRunGuard.RollBack"/> and writes the local
+    /// <c>.diff.json</c> sidecar.
     /// </summary>
     internal static class AgentPreviewDiffCapture {
         private const int MaxIndexedAnnotations = 100000;
-        private const int AfterExportBudgetMs = 2500;
-        private const int TotalBeforeBudgetMs = 3500;
+        private const int AfterExportBudgetMs = 4000;
+        private const int TotalBeforeBudgetMs = 5000;
         private const int MaxMetadataElements = 200;
 
         public static PreRunViewIndex SnapshotBeforeRun(Document doc) {
@@ -69,7 +70,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         }
 
         public static void CompleteBeforeAndWriteSidecar(Document doc, PendingDiffCapture pending) {
-            if (doc == null || pending == null || string.IsNullOrEmpty(pending.PrimaryPdfPath))
+            if (doc == null || pending == null || string.IsNullOrEmpty(pending.PrimaryAnchorPath))
                 return;
             if (!string.Equals(doc.Title, pending.DocumentTitle, StringComparison.Ordinal))
                 return;
@@ -77,11 +78,13 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             var dir = AgentPaths.CapturesDir;
             Directory.CreateDirectory(dir);
             foreach (var target in pending.Targets) {
-                if (sw.ElapsedMilliseconds > TotalBeforeBudgetMs && !string.IsNullOrEmpty(pending.Targets[0].BeforePdf))
+                var primaryDone = !string.IsNullOrEmpty(pending.Targets[0].BeforePdf)
+                    || !string.IsNullOrEmpty(pending.Targets[0].BeforeImage);
+                if (sw.ElapsedMilliseconds > TotalBeforeBudgetMs && primaryDone)
                     break;
                 CaptureBeforeForTarget(doc, target, dir, pending);
             }
-            WriteSidecarAtomic(pending.PrimaryPdfPath, pending.Targets);
+            WriteSidecarAtomic(pending.PrimaryAnchorPath, pending.Targets);
         }
 
         private static PendingDiffCapture RunAfterCapture(
@@ -90,10 +93,65 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             var afterViews = new Dictionary<long, PreRunViewMeta>();
             var afterHosts = new Dictionary<long, List<long>>();
             IndexViewsAndSheets(doc, afterViews, afterHosts);
-            var targets = AgentPreviewDiffPlanner.RankTargets(BuildRankInput(app, doc, guard, options, preIndex, afterViews, afterHosts));
+            var rankInput = BuildRankInput(app, doc, guard, options, preIndex, afterViews, afterHosts);
+            var targets = AgentPreviewDiffPlanner.RankTargets(rankInput);
+            if (ShouldIncludeShaded3D(options, rankInput.AfterChanged)) {
+                var frame3D = Compute3DFrame(doc, rankInput.AfterChanged, options);
+                AgentPreviewDiffPlanner.AppendShaded3DTarget(targets, frame3D, options.MaxViews);
+            }
             if (targets.Count == 0)
                 return null;
             return ExportAfterTargets(app, doc, guard, options, preIndex, captureFolder, targets);
+        }
+
+        private static bool ShouldIncludeShaded3D(
+            AgentPreviewCaptureOptions options, IReadOnlyList<PreviewElementInfo> afterChanged) {
+            if (afterChanged == null || afterChanged.Count == 0)
+                return false;
+            var isAutoOrIso3D = options.IsAuto || IsExplicitIsometric3D(options);
+            return isAutoOrIso3D && (options.ExplicitElements != null || AgentPreviewCaptureOptions.ModelIdsToFrame(afterChanged).Count > 0);
+        }
+
+        private static bool IsExplicitIsometric3D(AgentPreviewCaptureOptions options) =>
+            string.Equals(options.View, "3d", StringComparison.OrdinalIgnoreCase)
+            && options.Raw?["eye"] == null
+            && options.Raw?["section"] == null;
+
+        private static PreviewDiff3DFrame Compute3DFrame(
+            Document doc, IReadOnlyList<PreviewElementInfo> afterChanged, AgentPreviewCaptureOptions options) {
+            var ids = Resolve3DElementIds(afterChanged, options);
+            if (ids.Count == 0) return null;
+            double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue;
+            double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
+            var any = false;
+            foreach (var rawId in ids) {
+                var bb = TryWorldBox(doc.GetElement(AgentIds.FromValue(rawId)));
+                if (bb == null) continue;
+                any = true;
+                if (bb.Min.X < minX) minX = bb.Min.X;
+                if (bb.Min.Y < minY) minY = bb.Min.Y;
+                if (bb.Min.Z < minZ) minZ = bb.Min.Z;
+                if (bb.Max.X > maxX) maxX = bb.Max.X;
+                if (bb.Max.Y > maxY) maxY = bb.Max.Y;
+                if (bb.Max.Z > maxZ) maxZ = bb.Max.Z;
+            }
+            if (!any) return null;
+            var direction = options.Raw?["direction"]?.Value<string>() ?? "southeast";
+            var width = options.Raw?["width"]?.Value<int?>() ?? 1280;
+            return AgentPreviewDiffMath.ComputePadded3DFrame(minX, minY, minZ, maxX, maxY, maxZ, direction, width);
+        }
+
+        private static List<long> Resolve3DElementIds(
+            IReadOnlyList<PreviewElementInfo> afterChanged, AgentPreviewCaptureOptions options) {
+            if (options.ExplicitElements != null)
+                return options.ExplicitElements.Values<long>().Distinct().ToList();
+            return AgentPreviewCaptureOptions.ModelIdsToFrame(afterChanged);
+        }
+
+        private static BoundingBoxXYZ TryWorldBox(Element el) {
+            if (el == null) return null;
+            try { return el.get_BoundingBox(null); }
+            catch (Exception) { return null; }
         }
 
         private static DiffRankInput BuildRankInput(
@@ -151,6 +209,10 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         private static void ExportOneAfter(
             Document doc, PreviewDiffTarget target, bool isPrimary, string dir,
             PreRunViewIndex preIndex, PendingDiffCapture pending) {
+            if (target.IsShaded3D) {
+                ExportShaded3DAfter(doc, target, isPrimary, dir, pending);
+                return;
+            }
             var view = LookupLiveView(doc, target.ViewId);
             if (view == null || !AgentPreviewCapture.IsPrintable(view)) return;
             target.Frame = ComputeFrame(doc, view, preIndex);
@@ -163,11 +225,39 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             if (isPrimary) {
                 var pngPath = ExportPrimaryPng(doc, view, dir, stem);
                 if (pngPath == null) return;
-                pending.PrimaryPdfPath = pdfPath;
+                pending.PrimaryAnchorPath = pdfPath;
                 pending.PrimaryCapture = BuildPrimaryCaptureJson(view, pngPath, pdfPath);
             }
             pending.Targets.Add(target);
         }
+
+        private static void ExportShaded3DAfter(
+            Document doc, PreviewDiffTarget target, bool isPrimary, string dir, PendingDiffCapture pending) {
+            var stem = DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 6) + "-3d";
+            var pngPath = AgentCapture.ExportFramed3DPng(doc, dir, stem, target.Frame3D);
+            if (string.IsNullOrEmpty(pngPath)) return;
+            AgentCapture.ScaleDown(pngPath, target.Frame3D.Width, out var w, out var h);
+            target.AfterImage = pngPath;
+            if (isPrimary) {
+                pending.PrimaryAnchorPath = pngPath;
+                pending.PrimaryCapture = BuildPrimary3DCaptureJson(target.Frame3D, pngPath, w, h);
+            }
+            pending.Targets.Add(target);
+        }
+
+        private static JObject BuildPrimary3DCaptureJson(PreviewDiff3DFrame frame, string pngPath, int width, int height) =>
+            new JObject {
+                ["mode"] = "export",
+                ["view"] = new JObject {
+                    ["name"] = "temporary isometric 3D view",
+                    ["type"] = "ThreeD",
+                    ["direction"] = frame.Direction,
+                },
+                ["path"] = pngPath,
+                ["width"] = width,
+                ["height"] = height,
+                ["image_base64"] = Convert.ToBase64String(File.ReadAllBytes(pngPath)),
+            };
 
         private static string ExportPrimaryPng(Document doc, View view, string dir, string stem) {
             try {
@@ -201,6 +291,15 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
 
         private static void CaptureBeforeForTarget(
             Document doc, PreviewDiffTarget target, string dir, PendingDiffCapture pending) {
+            if (target.IsShaded3D) {
+                var stem3d = DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 6) + "-3d-before";
+                var pngPath = AgentCapture.ExportFramed3DPng(doc, dir, stem3d, target.Frame3D);
+                if (!string.IsNullOrEmpty(pngPath)) {
+                    AgentCapture.ScaleDown(pngPath, target.Frame3D.Width, out _, out _);
+                    target.BeforeImage = pngPath;
+                }
+                return;
+            }
             var view = LookupLiveView(doc, target.ViewId);
             if (view == null || !AgentPreviewCapture.IsPrintable(view)) return;
             var stem = DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 6) + "-before";

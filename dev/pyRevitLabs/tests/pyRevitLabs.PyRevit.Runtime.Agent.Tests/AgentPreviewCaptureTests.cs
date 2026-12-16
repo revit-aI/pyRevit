@@ -319,6 +319,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
             Assert.Single(ranked);
             Assert.Equal(20, ranked[0].ViewId);
             Assert.Equal("A101 · Floor Plan", ranked[0].Label);
+            Assert.Equal("2 changes", ranked[0].Reason);
         }
 
         [Fact]
@@ -381,6 +382,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
             Assert.NotEmpty(addedWall);
             Assert.Equal(20, addedWall[0].ViewId);
             Assert.Equal("A104 · Level 4 Plan", addedWall[0].Label);
+            Assert.Equal("1 change", addedWall[0].Reason);
 
             var deletedDoor = AgentPreviewDiffPlanner.RankTargets(new DiffRankInput {
                 ActiveViewId = 99,
@@ -430,6 +432,36 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
             Assert.Equal(1, json["version"].Value<int>());
             Assert.Single((JArray)json["views"]);
             Assert.Equal("/tmp/captures/cap-1-before.pdf", json["views"][0]["beforePdf"].Value<string>());
+        }
+
+        [Fact]
+        public void DiffPlannerAppendsShaded3DTargetAndSerializesImagePair() {
+            var frame3D = AgentPreviewDiffMath.ComputePadded3DFrame(0, 0, 0, 10, 1, 8, "southeast", 1280);
+            Assert.True(frame3D.MinX <= -4.0);
+            Assert.True(frame3D.MaxX >= 14.0);
+            Assert.True(frame3D.MinZ <= -2.0);
+            Assert.True(frame3D.MaxZ >= 10.0);
+            Assert.Equal("southeast", frame3D.Direction);
+            Assert.Equal(1280, frame3D.Width);
+
+            var targets = new List<PreviewDiffTarget> {
+                new PreviewDiffTarget { Key = "v-1", Label = "A101 · Plan 1", Kind = "sheet", AfterPdf = "/tmp/1.pdf" },
+                new PreviewDiffTarget { Key = "v-2", Label = "A102 · Plan 2", Kind = "sheet", AfterPdf = "/tmp/2.pdf" },
+            };
+            AgentPreviewDiffPlanner.AppendShaded3DTarget(targets, frame3D, maxViews: 2);
+            Assert.Equal(2, targets.Count);
+            Assert.Equal("v-1", targets[0].Key);
+            Assert.Equal("v-3d", targets[1].Key);
+            Assert.True(targets[1].IsShaded3D);
+            targets[1].BeforeImage = "/tmp/captures/cap-3d-before.png";
+            targets[1].AfterImage = "/tmp/captures/cap-3d.png";
+
+            var json = AgentPreviewDiffMath.BuildSidecarJson(0, targets);
+            var views = (JArray)json["views"];
+            Assert.Equal(2, views.Count);
+            Assert.Equal("3d", views[1]["kind"].Value<string>());
+            Assert.Equal("/tmp/captures/cap-3d-before.png", views[1]["beforeImage"].Value<string>());
+            Assert.Equal("/tmp/captures/cap-3d.png", views[1]["afterImage"].Value<string>());
         }
     }
 }
