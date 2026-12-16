@@ -322,6 +322,32 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
         }
 
         [Fact]
+        public void DiffPlannerYieldsToStandardCaptureForExplicit3DAndModelOnlyChanges() {
+            var views = new System.Collections.Generic.Dictionary<long, PreRunViewMeta> {
+                [99] = new PreRunViewMeta { ViewId = 99, Name = "Cover", SheetNumber = "G000", Kind = "sheet", Printable = true, IsSheet = true },
+            };
+
+            var explicit3d = AgentPreviewDiffPlanner.RankTargets(new DiffRankInput {
+                ExplicitViewSelector = "3d",
+                ExplicitViewId = null,
+                ActiveViewId = 99,
+                ActiveViewPrintable = true,
+                AfterViews = views,
+                MaxViews = 5,
+            });
+            Assert.Empty(explicit3d);
+
+            var modelOnly = AgentPreviewDiffPlanner.RankTargets(new DiffRankInput {
+                ActiveViewId = 99,
+                ActiveViewPrintable = true,
+                AfterChanged = new[] { new PreviewElementInfo { Id = 700, IsAdded = true, IsModel3D = true } },
+                AfterViews = views,
+                MaxViews = 5,
+            });
+            Assert.Empty(modelOnly);
+        }
+
+        [Fact]
         public void DiffMathComputesStandaloneFrameAndNormalizedProjection() {
             var frame = AgentPreviewDiffMath.ComputeStandaloneFrame(-120, -100, 120, 100, 96, hasCrop: true);
             Assert.True(frame.Landscape);

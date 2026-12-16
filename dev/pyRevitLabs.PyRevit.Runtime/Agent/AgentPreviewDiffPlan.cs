@@ -129,6 +129,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
 
         public static List<PreviewDiffTarget> RankTargets(DiffRankInput input) {
             var max = Math.Max(1, Math.Min(AgentPreviewCaptureOptions.MaxAllowedViews, input.MaxViews));
+            if (HasUnresolvedExplicitSelector(input))
+                return new List<PreviewDiffTarget>();
             var hits = CollectViewHits(input);
             var ordered = new List<PreviewDiffTarget>();
             var addedIds = new HashSet<long>();
@@ -137,12 +139,18 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 TryAddTarget(ordered, addedIds, input.ExplicitViewId.Value, "Requested view", input);
             AddRankedSheets(ordered, addedIds, hits, input, max);
             AddRankedViews(ordered, addedIds, hits, input, max);
-            if (ordered.Count == 0 && input.ActiveViewId.HasValue && input.ActiveViewPrintable)
+            if (ordered.Count == 0 && !HasModel3DChanges(input) && input.ActiveViewId.HasValue && input.ActiveViewPrintable)
                 TryAddTarget(ordered, addedIds, input.ActiveViewId.Value, "Active view", input);
             if (ordered.Count > max)
                 ordered.RemoveRange(max, ordered.Count - max);
             return ordered;
         }
+
+        private static bool HasUnresolvedExplicitSelector(DiffRankInput input) =>
+            !string.IsNullOrEmpty(input.ExplicitViewSelector) && !input.ExplicitViewId.HasValue;
+
+        private static bool HasModel3DChanges(DiffRankInput input) =>
+            input.AfterChanged != null && input.AfterChanged.Any(el => el.IsModel3D);
 
         private static Dictionary<long, int> CollectViewHits(DiffRankInput input) {
             var hits = new Dictionary<long, int>();

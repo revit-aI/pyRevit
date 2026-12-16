@@ -282,7 +282,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                                     app, doc, guard, request.PreviewCapture, preRunViewIndex, captureExportFolder);
                                 previewCapture = pendingDiff?.PrimaryCapture;
                             }
-                            if (previewCapture == null)
+                            if (previewCapture == null && !guard.RollbackFailed)
                                 previewCapture = AgentPreviewCapture.Capture(
                                     app, doc, guard, request.PreviewCapture, captureExportFolder);
                             timings.Lap("preview_capture");
@@ -336,9 +336,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                             timings.Lap("preview_diff_before");
                         }
                         catch (Exception ex) {
-                            var failure = ex is AgentException aex && aex.Code == "rollback_incomplete"
-                                ? aex.Message
-                                : AgentCaptureGroup.RollbackFailureOf(ex);
+                            var failure = ExtractRollbackFailure(ex);
                             if (!string.IsNullOrEmpty(failure)) {
                                 response["status"] = "error";
                                 response["decision"] = "rollback_incomplete";
@@ -456,6 +454,17 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             catch (Exception ex) {
                 logger.Warn("Could not write the record of a refused agent request: {0}", ex.Message);
             }
+        }
+
+        private static string ExtractRollbackFailure(Exception ex) {
+            if (ex is AgentException aex) {
+                if (aex.Code == "rollback_incomplete")
+                    return aex.Message;
+                var detail = aex.Details?["rollback_failure"]?.Value<string>();
+                if (!string.IsNullOrEmpty(detail))
+                    return detail;
+            }
+            return AgentCaptureGroup.RollbackFailureOf(ex);
         }
 
         private static void SetErrorIfMissing(AgentScriptContext context, string type, string message) {
