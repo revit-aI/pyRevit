@@ -129,6 +129,9 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
 
         public static List<PreviewDiffTarget> RankTargets(DiffRankInput input) {
             var max = Math.Max(1, Math.Min(AgentPreviewCaptureOptions.MaxAllowedViews, input.MaxViews));
+            // Preserve the standard capture path for explicit selectors diff capture does not resolve (e.g. "3d").
+            if (!string.IsNullOrEmpty(input.ExplicitViewSelector) && !input.ExplicitViewId.HasValue)
+                return new List<PreviewDiffTarget>();
             var hits = CollectViewHits(input);
             var ordered = new List<PreviewDiffTarget>();
             var addedIds = new HashSet<long>();
@@ -137,7 +140,9 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 TryAddTarget(ordered, addedIds, input.ExplicitViewId.Value, "Requested view", input);
             AddRankedSheets(ordered, addedIds, hits, input, max);
             AddRankedViews(ordered, addedIds, hits, input, max);
-            if (ordered.Count == 0 && input.ActiveViewId.HasValue && input.ActiveViewPrintable)
+            // Model-only 3D edits with no impacted sheet/view should fall back to AgentPreviewCapture's 3D box, not an unrelated active sheet.
+            var hasModel3D = input.AfterChanged != null && input.AfterChanged.Any(el => el.IsModel3D);
+            if (ordered.Count == 0 && !hasModel3D && input.ActiveViewId.HasValue && input.ActiveViewPrintable)
                 TryAddTarget(ordered, addedIds, input.ActiveViewId.Value, "Active view", input);
             if (ordered.Count > max)
                 ordered.RemoveRange(max, ordered.Count - max);
