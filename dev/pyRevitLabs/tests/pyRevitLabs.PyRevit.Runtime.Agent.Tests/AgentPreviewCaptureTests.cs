@@ -281,5 +281,80 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
                 Directory.Delete(dir, recursive: true);
             }
         }
+
+        [Fact]
+        public void OptionsParseDiffAndMaxViewsWithValidation() {
+            var defaults = AgentPreviewCaptureOptions.Parse(new JObject());
+            Assert.False(defaults.Diff);
+            Assert.Equal(AgentPreviewCaptureOptions.DefaultMaxViews, defaults.MaxViews);
+
+            var enabled = AgentPreviewCaptureOptions.Parse(new JObject { ["diff"] = true, ["max_views"] = 3 });
+            Assert.True(enabled.Diff);
+            Assert.Equal(3, enabled.MaxViews);
+
+            Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["diff"] = "yes" }));
+            Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["max_views"] = 0 }));
+            Assert.Throws<AgentException>(() => AgentPreviewCaptureOptions.Parse(new JObject { ["max_views"] = 6 }));
+        }
+
+        [Fact]
+        public void DiffPlannerRanksHostingSheetAndResolvesInactiveDeletedTags() {
+            var pre = new PreRunViewIndex();
+            pre.Views[10] = new PreRunViewMeta { ViewId = 10, Name = "L4", Kind = "plan", Printable = true };
+            pre.Views[20] = new PreRunViewMeta { ViewId = 20, Name = "Floor Plan", SheetNumber = "A101", Kind = "sheet", Printable = true, IsSheet = true };
+            pre.AddSheetHost(10, 20);
+            pre.ElementToOwnerView[501] = 10;
+            pre.ElementToOwnerView[502] = 10;
+
+            var ranked = AgentPreviewDiffPlanner.RankTargets(new DiffRankInput {
+                ActiveViewId = 99,
+                ActiveViewPrintable = true,
+                DeletedIds = new long[] { 501, 502 },
+                PreIndex = pre,
+                AfterViews = new System.Collections.Generic.Dictionary<long, PreRunViewMeta>(pre.Views),
+                AfterViewToSheets = new System.Collections.Generic.Dictionary<long, System.Collections.Generic.List<long>>(),
+                MaxViews = 5,
+            });
+
+            Assert.Single(ranked);
+            Assert.Equal(20, ranked[0].ViewId);
+            Assert.Equal("A101 · Floor Plan", ranked[0].Label);
+        }
+
+        [Fact]
+        public void DiffMathComputesStandaloneFrameAndNormalizedProjection() {
+            var frame = AgentPreviewDiffMath.ComputeStandaloneFrame(-120, -100, 120, 100, 96, hasCrop: true);
+            Assert.True(frame.Landscape);
+            Assert.InRange(frame.ZoomPercent, 5, 100);
+            var center = AgentPreviewDiffMath.ProjectToNormalized(-0.1, -0.1, 0.1, 0.1, frame);
+            Assert.NotNull(center);
+            Assert.InRange(center.X + center.W * 0.5, 0.45, 0.55);
+            Assert.InRange(center.Y + center.H * 0.5, 0.45, 0.55);
+        }
+
+        [Fact]
+        public void DiffMathBuildsSidecarPathAndJson() {
+            var path = AgentPreviewDiffMath.SidecarPathFor("/tmp/captures/cap-1.pdf");
+            Assert.Equal(Path.Combine("/tmp/captures", "cap-1.diff.json"), path);
+            var target = new PreviewDiffTarget {
+                Key = "v-20",
+                Label = "A101 · Floor Plan",
+                Kind = "sheet",
+                Reason = "2 change(s)",
+                BeforePdf = "/tmp/captures/cap-1-before.pdf",
+                AfterPdf = "/tmp/captures/cap-1.pdf",
+            };
+            target.Changes.Add(new PreviewDiffChange {
+                ElementId = 501,
+                Operation = "removed",
+                Category = "Door Tags",
+                Label = "104",
+                BeforeRect = new PreviewDiffRect { X = 0.2, Y = 0.3, W = 0.05, H = 0.05 },
+            });
+            var json = AgentPreviewDiffMath.BuildSidecarJson(0, new[] { target });
+            Assert.Equal(1, json["version"].Value<int>());
+            Assert.Single((JArray)json["views"]);
+            Assert.Equal("/tmp/captures/cap-1-before.pdf", json["views"][0]["beforePdf"].Value<string>());
+        }
     }
 }

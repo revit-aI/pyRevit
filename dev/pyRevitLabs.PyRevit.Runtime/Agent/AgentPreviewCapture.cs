@@ -120,7 +120,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             return options.ToCaptureParams(target.ViewSelector, target.ElementIds);
         }
 
-        private static List<PreviewElementInfo> DescribeChanged(Document doc, AgentChangeSet changes) {
+        internal static List<PreviewElementInfo> DescribeChanged(Document doc, AgentChangeSet changes) {
             var addedSet = new HashSet<ElementId>(changes.Added);
             var list = new List<PreviewElementInfo>();
             foreach (var id in changes.Touched) {
@@ -155,7 +155,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             return null;
         }
 
-        private static bool IsPrintable(View view) {
+        internal static bool IsPrintable(View view) {
             if (view == null || view.IsTemplate)
                 return false;
             if (view is ViewSchedule schedule)

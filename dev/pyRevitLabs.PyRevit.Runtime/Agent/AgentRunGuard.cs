@@ -602,6 +602,12 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
 
         public ICollection<ElementId> Added => added.ToList();
 
+        public IReadOnlyList<ElementId> AddedIds => added.ToList();
+
+        public IReadOnlyList<ElementId> ModifiedIds => modified.ToList();
+
+        public IReadOnlyList<ElementId> DeletedIds => deleted.ToList();
+
         public ICollection<ElementId> Touched =>
             added.Concat(modified).Distinct().ToList();
 
