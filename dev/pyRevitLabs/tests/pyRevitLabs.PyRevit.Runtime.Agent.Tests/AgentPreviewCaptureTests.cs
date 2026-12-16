@@ -436,13 +436,15 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
 
         [Fact]
         public void DiffPlannerAppendsShaded3DTargetAndSerializesImagePair() {
-            var frame3D = AgentPreviewDiffMath.ComputePadded3DFrame(0, 0, 0, 10, 1, 8, "southeast", 1280);
+            var frame3D = AgentPreviewDiffMath.ComputePadded3DFrame(0, 0, 0, 10, 1, 8, "southeast", 1280, "fine", "wireframe");
             Assert.True(frame3D.MinX <= -4.0);
             Assert.True(frame3D.MaxX >= 14.0);
             Assert.True(frame3D.MinZ <= -2.0);
             Assert.True(frame3D.MaxZ >= 10.0);
             Assert.Equal("southeast", frame3D.Direction);
             Assert.Equal(1280, frame3D.Width);
+            Assert.Equal("fine", frame3D.DetailLevel);
+            Assert.Equal("wireframe", frame3D.DisplayStyle);
 
             var targets = new List<PreviewDiffTarget> {
                 new PreviewDiffTarget { Key = "v-1", Label = "A101 · Plan 1", Kind = "sheet", AfterPdf = "/tmp/1.pdf" },

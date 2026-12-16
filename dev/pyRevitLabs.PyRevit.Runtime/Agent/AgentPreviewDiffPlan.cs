@@ -75,6 +75,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         public double MaxZ { get; set; }
         public string Direction { get; set; }
         public int Width { get; set; }
+        public string DetailLevel { get; set; }
+        public string DisplayStyle { get; set; }
     }
 
     internal sealed class PreviewDiffTarget {
@@ -432,7 +434,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         }
 
         public static PreviewDiff3DFrame ComputePadded3DFrame(
-            double minX, double minY, double minZ, double maxX, double maxY, double maxZ, string direction, int width) {
+            double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
+            string direction, int width, string detailLevel = null, string displayStyle = null) {
             var padX = Clamp((maxX - minX) * 0.25, 4.0, 12.0);
             var padY = Clamp((maxY - minY) * 0.25, 4.0, 12.0);
             var padZ = Clamp((maxZ - minZ) * 0.25, 2.0, 6.0);
@@ -446,6 +449,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 MaxZ = maxZ + padZ,
                 Direction = string.IsNullOrWhiteSpace(direction) ? "southeast" : direction.Trim().ToLowerInvariant(),
                 Width = safeWidth,
+                DetailLevel = string.IsNullOrWhiteSpace(detailLevel) ? null : detailLevel.Trim().ToLowerInvariant(),
+                DisplayStyle = string.IsNullOrWhiteSpace(displayStyle) ? null : displayStyle.Trim().ToLowerInvariant(),
             };
         }
 

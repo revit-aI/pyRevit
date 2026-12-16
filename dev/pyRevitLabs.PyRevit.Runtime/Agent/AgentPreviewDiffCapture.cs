@@ -138,7 +138,10 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             if (!any) return null;
             var direction = options.Raw?["direction"]?.Value<string>() ?? "southeast";
             var width = options.Raw?["width"]?.Value<int?>() ?? 1280;
-            return AgentPreviewDiffMath.ComputePadded3DFrame(minX, minY, minZ, maxX, maxY, maxZ, direction, width);
+            var detailLevel = options.Raw?["detail_level"]?.Value<string>();
+            var displayStyle = options.Raw?["display_style"]?.Value<string>();
+            return AgentPreviewDiffMath.ComputePadded3DFrame(
+                minX, minY, minZ, maxX, maxY, maxZ, direction, width, detailLevel, displayStyle);
         }
 
         private static List<long> Resolve3DElementIds(
@@ -245,8 +248,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             pending.Targets.Add(target);
         }
 
-        private static JObject BuildPrimary3DCaptureJson(PreviewDiff3DFrame frame, string pngPath, int width, int height) =>
-            new JObject {
+        private static JObject BuildPrimary3DCaptureJson(PreviewDiff3DFrame frame, string pngPath, int width, int height) {
+            var result = new JObject {
                 ["mode"] = "export",
                 ["view"] = new JObject {
                     ["name"] = "temporary isometric 3D view",
@@ -258,6 +261,12 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 ["height"] = height,
                 ["image_base64"] = Convert.ToBase64String(File.ReadAllBytes(pngPath)),
             };
+            if (!string.IsNullOrEmpty(frame.DetailLevel))
+                result["detail_level"] = frame.DetailLevel;
+            if (!string.IsNullOrEmpty(frame.DisplayStyle))
+                result["display_style"] = frame.DisplayStyle;
+            return result;
+        }
 
         private static string ExportPrimaryPng(Document doc, View view, string dir, string stem) {
             try {

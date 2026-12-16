@@ -482,7 +482,13 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             view.SetSectionBox(box);
             view.IsSectionBoxActive = true;
             HideSectionBox(doc, view);
-            ApplyDisplay(view, "medium", "shaded_edges");
+            var detail = !string.IsNullOrEmpty(frame.DetailLevel) && DetailLevels.ContainsKey(frame.DetailLevel)
+                ? frame.DetailLevel
+                : "medium";
+            var style = !string.IsNullOrEmpty(frame.DisplayStyle) && DisplayStyles.ContainsKey(frame.DisplayStyle)
+                ? frame.DisplayStyle
+                : "shaded_edges";
+            ApplyDisplay(view, detail, style);
             ShowModelOnly(doc, view);
             doc.Regenerate();
             LockCropBoxToBounds(view, box);
