@@ -146,13 +146,16 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 IsPrintableView = sheet == null && IsPrintable(view),
                 PrintableOwnerViewId = IsPrintable(ownerView) ? (long?)AgentIds.ToValue(ownerView.Id) : null,
                 IsModel3D = isModel3D,
+                CategoryId = element.Category != null ? (long?)AgentIds.ToValue(element.Category.Id) : null,
                 LevelId = isModel3D ? ResolveModelLevelId(element) : null,
                 CenterX = bb != null ? (double?)((bb.Min.X + bb.Max.X) * 0.5) : null,
                 CenterY = bb != null ? (double?)((bb.Min.Y + bb.Max.Y) * 0.5) : null,
                 MinX = bb != null ? (double?)bb.Min.X : null,
                 MinY = bb != null ? (double?)bb.Min.Y : null,
+                MinZ = bb != null ? (double?)bb.Min.Z : null,
                 MaxX = bb != null ? (double?)bb.Max.X : null,
                 MaxY = bb != null ? (double?)bb.Max.Y : null,
+                MaxZ = bb != null ? (double?)bb.Max.Z : null,
             };
         }
 
@@ -203,7 +206,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         internal static bool IsModel3DCandidate(Element element) {
             if (element is ElementType || element is View || element is CurveElement
                 || element is ReferencePlane || element is SketchPlane
-                || element is SpatialElement || element is RevitLinkInstance)
+                || element is SpatialElement || element is RevitLinkInstance
+                || element is Group)
                 return false;
             if (element.OwnerViewId != null && element.OwnerViewId != ElementId.InvalidElementId)
                 return false;
