@@ -11,6 +11,17 @@ namespace pyRevitLabs.Common {
         public const string PyRevitProgramDataPathOverrideEnvVar = "PYREVIT_PROGRAMDATA_PATH_OVERRIDE";
         public const string PyRevitAgentDirOverrideEnvVar = "PYREVIT_AGENT_DIR";
         public const string PyRevitIgnoreLocalConfigEnvVar = "PYREVIT_IGNORE_LOCAL_CONFIG";
+
+        /// <summary>
+        /// In-process path and storage overrides for embedded hosts that share a Revit process
+        /// with another pyRevit install. Checked before the process environment variables so an
+        /// embedded host stays isolated without mutating process-wide <c>PYREVIT_*</c> variables.
+        /// </summary>
+        public static string PyRevitPathOverride { get; set; }
+        public static string PyRevitProgramDataPathOverride { get; set; }
+        public static string AgentPathOverride { get; set; }
+        public static string DomainStorageKeyPrefix { get; set; } = ProductName.ToUpperInvariant();
+
         // product
         public const string ProductName = "pyRevit";
 
@@ -63,6 +74,8 @@ namespace pyRevitLabs.Common {
         // @reviewed
         public static string PyRevitPath {
             get {
+                if (!string.IsNullOrWhiteSpace(PyRevitPathOverride))
+                    return PyRevitPathOverride;
                 string pathOverride = Environment.GetEnvironmentVariable(PyRevitPathOverrideEnvVar);
                 if (!string.IsNullOrWhiteSpace(pathOverride))
                     return pathOverride;
@@ -72,11 +85,13 @@ namespace pyRevitLabs.Common {
 
         /// <summary>
         /// Folder holding agent instance records, run records and captures. Follows the pyRevit
-        /// appdata path unless <see cref="PyRevitAgentDirOverrideEnvVar"/> pins it, which lets a
-        /// session with its own appdata path keep registering where clients look for sessions.
+        /// appdata path unless <see cref="AgentPathOverride"/> or <see cref="PyRevitAgentDirOverrideEnvVar"/>
+        /// pins it, which lets a session with its own appdata path keep registering where clients look for sessions.
         /// </summary>
         public static string AgentPath {
             get {
+                if (!string.IsNullOrWhiteSpace(AgentPathOverride))
+                    return AgentPathOverride;
                 string pathOverride = Environment.GetEnvironmentVariable(PyRevitAgentDirOverrideEnvVar);
                 if (!string.IsNullOrWhiteSpace(pathOverride))
                     return pathOverride;
@@ -88,6 +103,8 @@ namespace pyRevitLabs.Common {
         // @reviewed
         public static string PyRevitProgramDataPath {
             get {
+                if (!string.IsNullOrWhiteSpace(PyRevitProgramDataPathOverride))
+                    return PyRevitProgramDataPathOverride;
                 string pathOverride = Environment.GetEnvironmentVariable(PyRevitProgramDataPathOverrideEnvVar);
                 if (!string.IsNullOrWhiteSpace(pathOverride))
                     return pathOverride;

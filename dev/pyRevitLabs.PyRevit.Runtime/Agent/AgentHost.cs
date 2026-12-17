@@ -95,9 +95,28 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         [ThreadStatic]
         private static UIApplication inlineApplication;
 
+        private const string DefaultPipeNamePrefix = "pyrevit-agent";
+        private static string pipeNamePrefix = DefaultPipeNamePrefix;
+
         internal static readonly int ProcessId = ReadProcessId();
 
-        public static string PipeName => "pyrevit-agent-" + ProcessId;
+        /// <summary>
+        /// Named pipe prefix for this host. Defaults to <c>pyrevit-agent</c>; embedded hosts set a
+        /// distinct prefix before calling <see cref="Configure"/> so they never collide with a
+        /// user-installed pyRevit agent pipe in the same Revit process.
+        /// </summary>
+        public static string PipeNamePrefix {
+            get {
+                lock (sync)
+                    return pipeNamePrefix;
+            }
+            set {
+                lock (sync)
+                    pipeNamePrefix = string.IsNullOrWhiteSpace(value) ? DefaultPipeNamePrefix : value.Trim();
+            }
+        }
+
+        public static string PipeName => PipeNamePrefix + "-" + ProcessId;
 
         /// <summary>
         /// True while the pipe server is up and accepting connections.

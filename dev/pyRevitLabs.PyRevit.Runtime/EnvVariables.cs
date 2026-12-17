@@ -17,6 +17,26 @@ namespace PyRevitLabs.PyRevit.Runtime {
         public static string IronPythonEngineDefaultErrorStreamCfgKey = keyPrefix + "CachedEngineDefaultErrorStreamCfg";
         public static string IronPythonEngineDefaultInputStreamCfgKey = keyPrefix + "CachedEngineDefaultInputStreamCfg";
         public static string OutputWindowsDictKey = keyPrefix + "OutputWindowsDict";
+
+        /// <summary>
+        /// Switches the AppDomain storage slot prefix so an embedded runtime loaded alongside
+        /// another pyRevit install keeps its env dict, cached engines, and streams separate.
+        /// </summary>
+        public static void SetKeyPrefix(string prefix) {
+            var normalized = string.IsNullOrWhiteSpace(prefix)
+                ? PyRevitLabsConsts.ProductName.ToUpperInvariant()
+                : prefix.Trim().ToUpperInvariant();
+            keyPrefix = normalized;
+            PyRevitLabsConsts.DomainStorageKeyPrefix = normalized;
+            EnvVarsDictKey = normalized + "EnvVarsDict";
+            EnginesDictKey = normalized + "CachedEngines";
+            ActiveEnginesDictKey = normalized + "ActiveEngines";
+            RetiredEnginesDictKey = normalized + "RetiredEngines";
+            IronPythonEngineDefaultOutputStreamCfgKey = normalized + "CachedEngineDefaultOutputStreamCfg";
+            IronPythonEngineDefaultErrorStreamCfgKey = normalized + "CachedEngineDefaultErrorStreamCfg";
+            IronPythonEngineDefaultInputStreamCfgKey = normalized + "CachedEngineDefaultInputStreamCfg";
+            OutputWindowsDictKey = normalized + "OutputWindowsDict";
+        }
     }
 
     /// <summary>Defines the shared C# and Python core environment key names.</summary>

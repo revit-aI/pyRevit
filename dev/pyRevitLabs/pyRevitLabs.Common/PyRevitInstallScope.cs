@@ -51,6 +51,24 @@ namespace pyRevitLabs.Common {
 
         private static bool? _isInstallAllUsers;
         private static string _runtimeInstallRoot;
+        private static string _configScopeOverride;
+
+        /// <summary>
+        /// In-process override for <see cref="ConfigScopeEnvVar"/> (used by embedded hosts so
+        /// they stay isolated without mutating process-wide environment variables).
+        /// </summary>
+        public static string ConfigScopeOverride {
+            get => _configScopeOverride;
+            set {
+                _configScopeOverride = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+                ClearCachedInstallScope();
+            }
+        }
+
+        /// <summary>
+        /// In-process override for <see cref="PyRevitLabsConsts.PyRevitIgnoreLocalConfigEnvVar"/>.
+        /// </summary>
+        public static bool? IgnoreLocalConfigOverride { get; set; }
 
         /// <summary>
         /// Optional install root set by the Revit session (attached clone path).
@@ -67,7 +85,9 @@ namespace pyRevitLabs.Common {
             if (_isInstallAllUsers.HasValue)
                 return _isInstallAllUsers.Value;
 
-            var scopeEnv = Environment.GetEnvironmentVariable(ConfigScopeEnvVar);
+            var scopeEnv = !string.IsNullOrWhiteSpace(_configScopeOverride)
+                ? _configScopeOverride
+                : Environment.GetEnvironmentVariable(ConfigScopeEnvVar);
             if (!string.IsNullOrWhiteSpace(scopeEnv)) {
                 if (scopeEnv.Equals(ConfigScopeAllUsers, StringComparison.OrdinalIgnoreCase)) {
                     _isInstallAllUsers = true;
@@ -234,8 +254,13 @@ namespace pyRevitLabs.Common {
         /// is the one under <see cref="PyRevitLabsConsts.PyRevitPath"/>.
         /// </summary>
         public static string GetLocalConfigFilePath() {
-            if (Environment.GetEnvironmentVariable(PyRevitLabsConsts.PyRevitIgnoreLocalConfigEnvVar) == "1")
+            if (IgnoreLocalConfigOverride.HasValue) {
+                if (IgnoreLocalConfigOverride.Value)
+                    return null;
+            }
+            else if (Environment.GetEnvironmentVariable(PyRevitLabsConsts.PyRevitIgnoreLocalConfigEnvVar) == "1") {
                 return null;
+            }
 
             string installRoot = ResolveInstallRoot();
             return File.Exists(Path.Combine(installRoot, "pyRevitfile"))

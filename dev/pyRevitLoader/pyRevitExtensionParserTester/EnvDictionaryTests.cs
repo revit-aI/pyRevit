@@ -105,5 +105,32 @@ namespace pyRevitExtensionParserTester
                 Assert.That(reloadedEnvData.Contains("CUSTOM_ENVVAR"), Is.False);
             }
         }
+
+        [Test]
+        public void SetKeyPrefixIsolatesAppDomainSlotsFromDefaultPyRevit()
+        {
+            const string customPrefix = "EMBEDDEDTEST";
+            try
+            {
+                EnvDictionary.Seed(new Dictionary<string, object> { { EnvDictionaryKeys.SessionUUID, "user-pyrevit" } });
+                DomainStorageKeys.SetKeyPrefix(customPrefix);
+
+                Assert.That(DomainStorageKeys.EnvVarsDictKey, Is.EqualTo("EMBEDDEDTESTEnvVarsDict"));
+                Assert.That(DomainStorageKeys.EnginesDictKey, Is.EqualTo("EMBEDDEDTESTCachedEngines"));
+                Assert.That(pyRevitLabs.Common.PyRevitLabsConsts.DomainStorageKeyPrefix, Is.EqualTo(customPrefix));
+
+                EnvDictionary.Seed(new Dictionary<string, object> { { EnvDictionaryKeys.SessionUUID, "embedded-host" } });
+
+                var defaultSlot = (IDictionary)AppDomain.CurrentDomain.GetData("PYREVITEnvVarsDict")!;
+                var embeddedSlot = (IDictionary)AppDomain.CurrentDomain.GetData("EMBEDDEDTESTEnvVarsDict")!;
+                Assert.That(defaultSlot[EnvDictionaryKeys.SessionUUID], Is.EqualTo("user-pyrevit"));
+                Assert.That(embeddedSlot[EnvDictionaryKeys.SessionUUID], Is.EqualTo("embedded-host"));
+            }
+            finally
+            {
+                AppDomain.CurrentDomain.SetData("EMBEDDEDTESTEnvVarsDict", null);
+                DomainStorageKeys.SetKeyPrefix(null);
+            }
+        }
     }
 }
