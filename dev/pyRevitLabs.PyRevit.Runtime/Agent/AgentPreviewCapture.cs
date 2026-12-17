@@ -196,7 +196,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             return view.CanBePrinted;
         }
 
-        private static bool IsModel3D(Element element) {
+        internal static bool IsModel3DCandidate(Element element) {
             if (element is ElementType || element is View || element is CurveElement
                 || element is ReferencePlane || element is SketchPlane
                 || element is SpatialElement || element is RevitLinkInstance)
@@ -205,7 +205,11 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 return false;
             if (element.Category == null || element.Category.CategoryType != CategoryType.Model)
                 return false;
-            if (NonFramingCategories.Contains(AgentIds.ToValue(element.Category.Id)))
+            return !NonFramingCategories.Contains(AgentIds.ToValue(element.Category.Id));
+        }
+
+        private static bool IsModel3D(Element element) {
+            if (!IsModel3DCandidate(element))
                 return false;
             try { return element.get_BoundingBox(null) != null; }
             catch (Exception) { return false; }

@@ -29,6 +29,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
     /// </summary>
     internal static class AgentPreviewDiffCapture {
         private const int MaxIndexedAnnotations = 100000;
+        private const int MaxIndexedModelBoxes = 25000;
         private const int AfterExportBudgetMs = 4000;
         private const int TotalBeforeBudgetMs = 5000;
         private const int MaxMetadataElements = 200;
@@ -95,8 +96,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             IndexViewsAndSheets(doc, afterViews, afterHosts);
             var rankInput = BuildRankInput(app, doc, guard, options, preIndex, afterViews, afterHosts);
             var targets = AgentPreviewDiffPlanner.RankTargets(rankInput);
-            if (ShouldIncludeShaded3D(options, rankInput.AfterChanged)) {
-                var frame3D = Compute3DFrame(doc, rankInput.AfterChanged, options);
+            if (ShouldIncludeShaded3D(options, rankInput.AfterChanged, rankInput.DeletedIds, preIndex)) {
+                var frame3D = Compute3DFrame(doc, rankInput.AfterChanged, rankInput.DeletedIds, preIndex, options);
                 AgentPreviewDiffPlanner.AppendShaded3DTarget(targets, frame3D, options.MaxViews);
             }
             if (targets.Count == 0)
@@ -105,11 +106,18 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         }
 
         private static bool ShouldIncludeShaded3D(
-            AgentPreviewCaptureOptions options, IReadOnlyList<PreviewElementInfo> afterChanged) {
-            if (afterChanged == null || afterChanged.Count == 0)
-                return false;
+            AgentPreviewCaptureOptions options,
+            IReadOnlyList<PreviewElementInfo> afterChanged,
+            IReadOnlyList<long> deletedIds,
+            PreRunViewIndex preIndex) {
             var isAutoOrIso3D = options.IsAuto || IsExplicitIsometric3D(options);
-            return isAutoOrIso3D && (options.ExplicitElements != null || AgentPreviewCaptureOptions.ModelIdsToFrame(afterChanged).Count > 0);
+            if (!isAutoOrIso3D)
+                return false;
+            if (options.ExplicitElements != null)
+                return true;
+            if (afterChanged != null && AgentPreviewCaptureOptions.ModelIdsToFrame(afterChanged).Count > 0)
+                return true;
+            return Deleted3DIds(deletedIds, preIndex).Count > 0;
         }
 
         private static bool IsExplicitIsometric3D(AgentPreviewCaptureOptions options) =>
@@ -118,37 +126,76 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             && options.Raw?["section"] == null;
 
         private static PreviewDiff3DFrame Compute3DFrame(
-            Document doc, IReadOnlyList<PreviewElementInfo> afterChanged, AgentPreviewCaptureOptions options) {
-            var ids = Resolve3DElementIds(afterChanged, options);
+            Document doc,
+            IReadOnlyList<PreviewElementInfo> afterChanged,
+            IReadOnlyList<long> deletedIds,
+            PreRunViewIndex preIndex,
+            AgentPreviewCaptureOptions options) {
+            var ids = Resolve3DElementIds(afterChanged, deletedIds, preIndex, options);
             if (ids.Count == 0) return null;
-            double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue;
-            double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
-            var any = false;
-            foreach (var rawId in ids) {
-                var bb = TryWorldBox(doc.GetElement(AgentIds.FromValue(rawId)));
-                if (bb == null) continue;
-                any = true;
-                if (bb.Min.X < minX) minX = bb.Min.X;
-                if (bb.Min.Y < minY) minY = bb.Min.Y;
-                if (bb.Min.Z < minZ) minZ = bb.Min.Z;
-                if (bb.Max.X > maxX) maxX = bb.Max.X;
-                if (bb.Max.Y > maxY) maxY = bb.Max.Y;
-                if (bb.Max.Z > maxZ) maxZ = bb.Max.Z;
-            }
-            if (!any) return null;
+            var bounds = ComputeCombined3DBounds(doc, ids, preIndex);
+            if (bounds == null) return null;
             var direction = options.Raw?["direction"]?.Value<string>() ?? "southeast";
             var width = options.Raw?["width"]?.Value<int?>() ?? 1280;
             var detailLevel = options.Raw?["detail_level"]?.Value<string>();
             var displayStyle = options.Raw?["display_style"]?.Value<string>();
             return AgentPreviewDiffMath.ComputePadded3DFrame(
-                minX, minY, minZ, maxX, maxY, maxZ, direction, width, detailLevel, displayStyle);
+                bounds.MinX, bounds.MinY, bounds.MinZ, bounds.MaxX, bounds.MaxY, bounds.MaxZ,
+                direction, width, detailLevel, displayStyle);
+        }
+
+        private static PreRunBox ComputeCombined3DBounds(
+            Document doc, IReadOnlyList<long> ids, PreRunViewIndex preIndex) {
+            double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue;
+            double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
+            var any = false;
+            foreach (var rawId in ids) {
+                if (TryWorldBox(doc.GetElement(AgentIds.FromValue(rawId))) is BoundingBoxXYZ post) {
+                    ExpandBounds(ref any, ref minX, ref minY, ref minZ, ref maxX, ref maxY, ref maxZ,
+                        post.Min.X, post.Min.Y, post.Min.Z, post.Max.X, post.Max.Y, post.Max.Z);
+                }
+                if (preIndex != null && preIndex.ElementToWorldBox.TryGetValue(rawId, out var pre)) {
+                    ExpandBounds(ref any, ref minX, ref minY, ref minZ, ref maxX, ref maxY, ref maxZ,
+                        pre.MinX, pre.MinY, pre.MinZ, pre.MaxX, pre.MaxY, pre.MaxZ);
+                }
+            }
+            return any ? new PreRunBox { MinX = minX, MinY = minY, MinZ = minZ, MaxX = maxX, MaxY = maxY, MaxZ = maxZ } : null;
+        }
+
+        private static void ExpandBounds(
+            ref bool any,
+            ref double minX, ref double minY, ref double minZ,
+            ref double maxX, ref double maxY, ref double maxZ,
+            double x0, double y0, double z0, double x1, double y1, double z1) {
+            any = true;
+            if (x0 < minX) minX = x0;
+            if (y0 < minY) minY = y0;
+            if (z0 < minZ) minZ = z0;
+            if (x1 > maxX) maxX = x1;
+            if (y1 > maxY) maxY = y1;
+            if (z1 > maxZ) maxZ = z1;
         }
 
         private static List<long> Resolve3DElementIds(
-            IReadOnlyList<PreviewElementInfo> afterChanged, AgentPreviewCaptureOptions options) {
+            IReadOnlyList<PreviewElementInfo> afterChanged,
+            IReadOnlyList<long> deletedIds,
+            PreRunViewIndex preIndex,
+            AgentPreviewCaptureOptions options) {
             if (options.ExplicitElements != null)
                 return options.ExplicitElements.Values<long>().Distinct().ToList();
-            return AgentPreviewCaptureOptions.ModelIdsToFrame(afterChanged);
+            var added = afterChanged?.Where(e => e.IsAdded && e.IsModel3D).Select(e => e.Id).ToList()
+                ?? new List<long>();
+            var deleted = Deleted3DIds(deletedIds, preIndex);
+            if (added.Count > 0 || deleted.Count > 0)
+                return added.Concat(deleted).Distinct().ToList();
+            return afterChanged?.Where(e => e.IsModel3D).Select(e => e.Id).Distinct().ToList()
+                ?? new List<long>();
+        }
+
+        private static List<long> Deleted3DIds(IReadOnlyList<long> deletedIds, PreRunViewIndex preIndex) {
+            if (deletedIds == null || preIndex == null || preIndex.ElementToWorldBox.Count == 0)
+                return new List<long>();
+            return deletedIds.Where(id => preIndex.ElementToWorldBox.ContainsKey(id)).Distinct().ToList();
         }
 
         private static BoundingBoxXYZ TryWorldBox(Element el) {
@@ -240,15 +287,20 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             var pngPath = AgentCapture.ExportFramed3DPng(doc, dir, stem, target.Frame3D);
             if (string.IsNullOrEmpty(pngPath)) return;
             AgentCapture.ScaleDown(pngPath, target.Frame3D.Width, out var w, out var h);
-            target.AfterImage = pngPath;
+            var pdfPath = target.Frame3D.IsVectorStyle ? AgentPreviewPdfPolicy.FindExportedPdf(dir, stem) : null;
+            if (!string.IsNullOrEmpty(pdfPath))
+                target.AfterPdf = pdfPath;
+            else
+                target.AfterImage = pngPath;
             if (isPrimary) {
-                pending.PrimaryAnchorPath = pngPath;
-                pending.PrimaryCapture = BuildPrimary3DCaptureJson(target.Frame3D, pngPath, w, h);
+                pending.PrimaryAnchorPath = !string.IsNullOrEmpty(pdfPath) ? pdfPath : pngPath;
+                pending.PrimaryCapture = BuildPrimary3DCaptureJson(target.Frame3D, pngPath, pdfPath, w, h);
             }
             pending.Targets.Add(target);
         }
 
-        private static JObject BuildPrimary3DCaptureJson(PreviewDiff3DFrame frame, string pngPath, int width, int height) {
+        private static JObject BuildPrimary3DCaptureJson(
+            PreviewDiff3DFrame frame, string pngPath, string pdfPath, int width, int height) {
             var result = new JObject {
                 ["mode"] = "export",
                 ["view"] = new JObject {
@@ -261,6 +313,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 ["height"] = height,
                 ["image_base64"] = Convert.ToBase64String(File.ReadAllBytes(pngPath)),
             };
+            if (!string.IsNullOrEmpty(pdfPath))
+                result["pdf_path"] = pdfPath;
             if (!string.IsNullOrEmpty(frame.DetailLevel))
                 result["detail_level"] = frame.DetailLevel;
             if (!string.IsNullOrEmpty(frame.DisplayStyle))
@@ -305,7 +359,11 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 var pngPath = AgentCapture.ExportFramed3DPng(doc, dir, stem3d, target.Frame3D);
                 if (!string.IsNullOrEmpty(pngPath)) {
                     AgentCapture.ScaleDown(pngPath, target.Frame3D.Width, out _, out _);
-                    target.BeforeImage = pngPath;
+                    var pdf3d = target.Frame3D.IsVectorStyle ? AgentPreviewPdfPolicy.FindExportedPdf(dir, stem3d) : null;
+                    if (!string.IsNullOrEmpty(pdf3d))
+                        target.BeforePdf = pdf3d;
+                    else
+                        target.BeforeImage = pngPath;
                 }
                 return;
             }
@@ -566,18 +624,33 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
 
         private static void IndexElementsBeforeRun(Document doc, PreRunViewIndex index) {
             int seen = 0;
+            int boxed = 0;
             foreach (var el in new FilteredElementCollector(doc).WhereElementIsNotElementType()) {
                 var owner = el.OwnerViewId;
                 if (owner != null && owner != ElementId.InvalidElementId) {
                     index.ElementToOwnerView[AgentIds.ToValue(el.Id)] = AgentIds.ToValue(owner);
                 }
                 else {
-                    var levelId = AgentPreviewCapture.ResolveModelLevelId(el);
-                    if (levelId.HasValue)
-                        index.ElementToLevel[AgentIds.ToValue(el.Id)] = levelId.Value;
+                    IndexPreRunModelElement(el, index, ref boxed);
                 }
                 if (++seen >= MaxIndexedAnnotations) break;
             }
+        }
+
+        private static void IndexPreRunModelElement(Element el, PreRunViewIndex index, ref int boxed) {
+            var id = AgentIds.ToValue(el.Id);
+            var levelId = AgentPreviewCapture.ResolveModelLevelId(el);
+            if (levelId.HasValue)
+                index.ElementToLevel[id] = levelId.Value;
+            if (boxed >= MaxIndexedModelBoxes || !AgentPreviewCapture.IsModel3DCandidate(el))
+                return;
+            var bb = TryWorldBox(el);
+            if (bb == null) return;
+            index.ElementToWorldBox[id] = new PreRunBox {
+                MinX = bb.Min.X, MinY = bb.Min.Y, MinZ = bb.Min.Z,
+                MaxX = bb.Max.X, MaxY = bb.Max.Y, MaxZ = bb.Max.Z,
+            };
+            boxed++;
         }
 
         private static void AddHost(Dictionary<long, List<long>> map, long viewId, long sheetId) {
