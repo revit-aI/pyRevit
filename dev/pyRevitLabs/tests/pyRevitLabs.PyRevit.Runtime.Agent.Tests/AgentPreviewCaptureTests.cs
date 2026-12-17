@@ -395,6 +395,30 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
             });
             Assert.NotEmpty(deletedDoor);
             Assert.Equal(20, deletedDoor[0].ViewId);
+
+            pre.Views[12] = new PreRunViewMeta {
+                ViewId = 12, Name = "L4 West Wing", Kind = "plan", Printable = true, IsFloorPlan = true, LevelId = 400,
+                CropActive = true, HasWorldBounds = true, WorldMinX = 200, WorldMinY = 0, WorldMaxX = 300, WorldMaxY = 100,
+            };
+            pre.Views[22] = new PreRunViewMeta {
+                ViewId = 22, Name = "Level 4 West", SheetNumber = "A104W", Kind = "sheet", Printable = true, IsSheet = true,
+            };
+            pre.AddSheetHost(12, 22);
+            afterHosts[12] = new System.Collections.Generic.List<long> { 22 };
+            pre.ElementToLevel[889] = 400;
+            pre.ElementToWorldBox[889] = new PreRunBox { MinX = 240, MinY = 40, MinZ = 0, MaxX = 260, MaxY = 50, MaxZ = 10 };
+
+            var deletedWestWall = AgentPreviewDiffPlanner.RankTargets(new DiffRankInput {
+                ActiveViewId = 99,
+                ActiveViewPrintable = true,
+                DeletedIds = new long[] { 889 },
+                PreIndex = pre,
+                AfterViews = new System.Collections.Generic.Dictionary<long, PreRunViewMeta>(pre.Views),
+                AfterViewToSheets = afterHosts,
+                MaxViews = 5,
+            });
+            Assert.Equal(22, deletedWestWall[0].ViewId);
+            Assert.DoesNotContain(deletedWestWall, t => t.ViewId == 20);
         }
 
         [Fact]
@@ -445,6 +469,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
             Assert.Equal(1280, frame3D.Width);
             Assert.Equal("fine", frame3D.DetailLevel);
             Assert.Equal("wireframe", frame3D.DisplayStyle);
+            Assert.True(frame3D.IsVectorStyle);
+            Assert.False(AgentPreviewDiffMath.ComputePadded3DFrame(0, 0, 0, 10, 1, 8, "southeast", 1280).IsVectorStyle);
 
             var targets = new List<PreviewDiffTarget> {
                 new PreviewDiffTarget { Key = "v-1", Label = "A101 · Plan 1", Kind = "sheet", AfterPdf = "/tmp/1.pdf" },

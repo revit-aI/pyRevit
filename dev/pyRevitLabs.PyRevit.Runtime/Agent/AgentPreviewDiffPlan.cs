@@ -77,6 +77,9 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         public int Width { get; set; }
         public string DetailLevel { get; set; }
         public string DisplayStyle { get; set; }
+        public bool IsVectorStyle =>
+            string.Equals(DisplayStyle, "hidden_line", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(DisplayStyle, "wireframe", StringComparison.OrdinalIgnoreCase);
     }
 
     internal sealed class PreviewDiffTarget {
@@ -120,10 +123,22 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         public double WorldMaxY { get; set; }
     }
 
+    internal sealed class PreRunBox {
+        public double MinX { get; set; }
+        public double MinY { get; set; }
+        public double MinZ { get; set; }
+        public double MaxX { get; set; }
+        public double MaxY { get; set; }
+        public double MaxZ { get; set; }
+        public double CenterX => (MinX + MaxX) * 0.5;
+        public double CenterY => (MinY + MaxY) * 0.5;
+    }
+
     internal sealed class PreRunViewIndex {
         public Dictionary<long, List<long>> ViewToSheets { get; } = new Dictionary<long, List<long>>();
         public Dictionary<long, long> ElementToOwnerView { get; } = new Dictionary<long, long>();
         public Dictionary<long, long> ElementToLevel { get; } = new Dictionary<long, long>();
+        public Dictionary<long, PreRunBox> ElementToWorldBox { get; } = new Dictionary<long, PreRunBox>();
         public Dictionary<long, PreRunViewMeta> Views { get; } = new Dictionary<long, PreRunViewMeta>();
 
         public void AddSheetHost(long viewId, long sheetId) {
@@ -190,7 +205,9 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             !string.IsNullOrEmpty(input.ExplicitViewSelector) && !input.ExplicitViewId.HasValue;
 
         private static bool HasModel3DChanges(DiffRankInput input) =>
-            input.AfterChanged != null && input.AfterChanged.Any(el => el.IsModel3D);
+            (input.AfterChanged != null && input.AfterChanged.Any(el => el.IsModel3D))
+            || (input.DeletedIds != null && input.PreIndex != null
+                && input.DeletedIds.Any(id => input.PreIndex.ElementToWorldBox.ContainsKey(id)));
 
         private sealed class ViewHitTally {
             public Dictionary<long, int> Scores { get; } = new Dictionary<long, int>();
@@ -238,8 +255,10 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 tally.Record(owner, id, 1);
             else if (input.PreIndex.Views.ContainsKey(id))
                 tally.Record(id, id, 5);
-            else if (input.PreIndex.ElementToLevel.TryGetValue(id, out var levelId))
-                ScoreMatchingPlans(tally, id, levelId, null, null, 3, input);
+            else if (input.PreIndex.ElementToLevel.TryGetValue(id, out var levelId)) {
+                input.PreIndex.ElementToWorldBox.TryGetValue(id, out var box);
+                ScoreMatchingPlans(tally, id, levelId, box?.CenterX, box?.CenterY, 3, input);
+            }
         }
 
         private static void ScoreMatchingPlans(

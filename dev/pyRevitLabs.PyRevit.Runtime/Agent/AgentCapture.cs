@@ -448,7 +448,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                     doc,
                     "pyRevit Agent framed 3d diff",
                     () => CreateFramed3DView(doc, frame),
-                    target => ExportPng(doc, target, directory, baseName, frame.Width),
+                    target => ExportFramed3DTarget(doc, target, directory, baseName, frame),
                     _ => "framed 3d diff export failed");
             }
             catch (AgentException ex) when (ex.Code == "rollback_incomplete"
@@ -461,6 +461,14 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             catch (Exception) {
                 return null;
             }
+        }
+
+        private static string ExportFramed3DTarget(
+            Document doc, View3D target, string directory, string baseName, PreviewDiff3DFrame frame) {
+            var pngPath = ExportPng(doc, target, directory, baseName, frame.Width);
+            if (frame.IsVectorStyle)
+                TryExportVectorPdf(doc, target, directory, baseName);
+            return pngPath;
         }
 
         private static View3D CreateFramed3DView(Document doc, PreviewDiff3DFrame frame) {
