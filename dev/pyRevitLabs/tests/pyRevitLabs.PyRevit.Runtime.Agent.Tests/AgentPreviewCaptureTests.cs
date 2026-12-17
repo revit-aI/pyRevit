@@ -551,7 +551,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
             var changed = new[] {
                 new PreviewElementInfo { Id = 700, IsAdded = true, IsModel3D = true, LevelId = 4, MinX = 0, MinY = 0, MaxX = 10, MaxY = 1 },
                 new PreviewElementInfo { Id = 701, IsAdded = false, IsModel3D = true, LevelId = 4, MinX = 10, MinY = 10, MinZ = 0, MaxX = 12, MaxY = 12, MaxZ = 4 },
-                new PreviewElementInfo { Id = 702, IsAdded = false, CategoryId = -2008232, PrintableOwnerViewId = 12 },
+                new PreviewElementInfo { Id = 702, IsAdded = false, CategoryId = -2000833, PrintableOwnerViewId = 12 },
             };
             var targets = AgentPreviewDiffPlanner.RankTargets(new DiffRankInput {
                 AfterChanged = changed,

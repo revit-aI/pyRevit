@@ -251,7 +251,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             var pending = new PendingDiffCapture {
                 DocumentTitle = doc.Title,
                 AddedIds = guard.Changes.AddedIds.Select(AgentIds.ToValue).ToList(),
-                ModifiedIds = OrderModifiedIds(guard.Changes.ModifiedIds, afterChanged, preIndex),
+                ModifiedIds = OrderModifiedIds(guard.Changes.ModifiedIds, afterChanged, guard.Changes.DeletedIds, preIndex),
                 DeletedIds = guard.Changes.DeletedIds.Select(AgentIds.ToValue).ToList(),
             };
             var sw = Stopwatch.StartNew();
@@ -267,13 +267,22 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         private static List<long> OrderModifiedIds(
             IReadOnlyList<ElementId> rawModified,
             IReadOnlyList<PreviewElementInfo> afterChanged,
+            IReadOnlyList<ElementId> deletedIds,
             PreRunViewIndex preIndex) {
+            var infoList = afterChanged ?? Array.Empty<PreviewElementInfo>();
+            var deletedRaw = deletedIds?.Select(AgentIds.ToValue).ToList() ?? new List<long>();
+            var hasPrimary = AgentPreviewDiffPlanner.HasPrimaryModelChange(infoList, deletedRaw, preIndex);
+            var infoById = new Dictionary<long, PreviewElementInfo>();
+            foreach (var info in infoList)
+                infoById[info.Id] = info;
             var moved = new HashSet<long>(
-                (afterChanged ?? Array.Empty<PreviewElementInfo>())
+                infoList
                 .Where(e => !e.IsAdded && AgentPreviewDiffPlanner.HasGeometryMoved(e, preIndex))
                 .Select(e => e.Id));
             return rawModified
                 .Select(AgentIds.ToValue)
+                .Where(id => !infoById.TryGetValue(id, out var info)
+                    || !AgentPreviewDiffPlanner.IsCascadeNoise(info, preIndex, hasPrimary))
                 .OrderByDescending(id => moved.Contains(id))
                 .ToList();
         }

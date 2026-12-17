@@ -177,11 +177,12 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         private const double MoveToleranceFt = 0.01;
 
         private static readonly HashSet<long> CascadeNoiseCategories = new HashSet<long> {
-            -2008232,
+            -2000833,
+            -2000834,
             -2000160,
             -2003600,
             -2000095,
-            -2000097,
+            -2000096,
         };
 
         public static List<PreviewDiffTarget> RankTargets(DiffRankInput input) {
@@ -294,7 +295,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             return tally;
         }
 
-        private static bool IsCascadeNoise(PreviewElementInfo el, PreRunViewIndex preIndex, bool hasPrimaryModel) {
+        public static bool IsCascadeNoise(PreviewElementInfo el, PreRunViewIndex preIndex, bool hasPrimaryModel) {
             if (!hasPrimaryModel || el.IsAdded)
                 return false;
             if (el.CategoryId.HasValue && CascadeNoiseCategories.Contains(el.CategoryId.Value))
