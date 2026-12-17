@@ -1,6 +1,9 @@
 using System;
 using System.IO;
 using System.Collections.Generic;
+#if !NETFRAMEWORK
+using System.Runtime.Loader;
+#endif
 
 // iron languages
 using Microsoft.Scripting;
@@ -70,6 +73,11 @@ namespace PyRevitLabs.PyRevit.Runtime {
         }
 
         public override void Start(ref ScriptRuntime runtime) {
+            using (EnterRuntimeLoadContext())
+                StartInContext(ref runtime);
+        }
+
+        private void StartInContext(ref ScriptRuntime runtime) {
             LoadExecutionConfigs(ref runtime);
 
             if (!RecoveredFromCache) {
@@ -92,16 +100,7 @@ namespace PyRevitLabs.PyRevit.Runtime {
 
                 Engine = CreateEngineWithUtf8Streams(flags);
                 IronPythonRuleCaches.Track(Engine);
-
-                // also, allow access to the PyRevitLoader internals
-                Engine.Runtime.LoadAssembly(typeof(PyRevitLoader.ScriptExecutor).Assembly);
-
-                // also, allow access to the PyRevitRuntime internals
-                Engine.Runtime.LoadAssembly(typeof(ScriptExecutor).Assembly);
-
-                // reference RevitAPI and RevitAPIUI
-                Engine.Runtime.LoadAssembly(typeof(Autodesk.Revit.DB.Document).Assembly);
-                Engine.Runtime.LoadAssembly(typeof(Autodesk.Revit.UI.TaskDialog).Assembly);
+                LoadCoreAssemblies(Engine);
 
                 // save the default stream for later resetting the streams
                 DefaultOutputStreamConfig = new Tuple<Stream, System.Text.Encoding>(Engine.Runtime.IO.OutputStream, Engine.Runtime.IO.OutputEncoding);
@@ -118,7 +117,36 @@ namespace PyRevitLabs.PyRevit.Runtime {
             SetupArguments(ref runtime);
         }
 
+        /// <summary>
+        /// Preloads this runtime's own loader and pyRevitLabs assemblies into the script engine so
+        /// <c>clr.AddReference</c> resolves inside this runtime's load context even when another
+        /// copy of pyRevit is loaded in the same Revit process.
+        /// </summary>
+        private static void LoadCoreAssemblies(Microsoft.Scripting.Hosting.ScriptEngine engine) {
+            engine.Runtime.LoadAssembly(typeof(PyRevitLoader.ScriptExecutor).Assembly);
+            engine.Runtime.LoadAssembly(typeof(ScriptExecutor).Assembly);
+            engine.Runtime.LoadAssembly(typeof(pyRevitLabs.Common.PyRevitLabsConsts).Assembly);
+            engine.Runtime.LoadAssembly(typeof(pyRevitLabs.PyRevit.PyRevitConfigs).Assembly);
+            engine.Runtime.LoadAssembly(typeof(pyRevitLabs.Json.JsonConvert).Assembly);
+            engine.Runtime.LoadAssembly(typeof(pyRevitLabs.NLog.LogManager).Assembly);
+            engine.Runtime.LoadAssembly(typeof(Autodesk.Revit.DB.Document).Assembly);
+            engine.Runtime.LoadAssembly(typeof(Autodesk.Revit.UI.TaskDialog).Assembly);
+        }
+
+        private static IDisposable EnterRuntimeLoadContext() {
+#if !NETFRAMEWORK
+            return AssemblyLoadContext.GetLoadContext(typeof(IronPythonEngine).Assembly)?.EnterContextualReflection();
+#else
+            return null;
+#endif
+        }
+
         public override int Execute(ref ScriptRuntime runtime) {
+            using (EnterRuntimeLoadContext())
+                return ExecuteInContext(ref runtime);
+        }
+
+        private int ExecuteInContext(ref ScriptRuntime runtime) {
             // Setup the command scope in this engine with proper builtin and scope parameters
             var scope = Engine.CreateScope();
             foreach (var variable in ScriptBuiltins.CreateRuntimeVariables(

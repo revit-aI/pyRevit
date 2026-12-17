@@ -42,9 +42,13 @@ from pyrevit.framework import AppDomain
 from pyrevit.labs import Common
 
 PRODUCT_NAME = str(Common.PyRevitLabsConsts.ProductName).upper()
+_DOMAIN_KEY_PREFIX = str(
+    getattr(Common.PyRevitLabsConsts, "DomainStorageKeyPrefix", None)
+    or Common.PyRevitLabsConsts.ProductName
+).upper()
 # root env var dictionary key.
 # must be the same in this file and pyrevit/loader/runtime/envvars.cs
-ENV_VAR_DICT_NAME = PRODUCT_NAME + "EnvVarsDict"
+ENV_VAR_DICT_NAME = _DOMAIN_KEY_PREFIX + "EnvVarsDict"
 
 SESSIONUUID_ENVVAR = PRODUCT_NAME + "_UUID"
 APPVERSION_ENVVAR = PRODUCT_NAME + "_APPVERSION"

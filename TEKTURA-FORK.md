@@ -11,7 +11,7 @@ This repository (`revit-aI/pyRevit`) is Tektura's fork of upstream [pyrevitlabs/
 
 ## All drifts from upstream `pyrevitlabs/pyRevit`
 
-We maintain **two** intentional functional drifts on top of upstream `v7.1.0.26319+1907`, plus this file.
+We maintain **three** intentional functional drifts on top of upstream `v7.1.0.26319+1907`, plus this file.
 
 ### 1. Optional dry-run preview image capture (`preview_capture`)
 
@@ -60,6 +60,25 @@ We maintain **two** intentional functional drifts on top of upstream `v7.1.0.263
 
 - `TEKTURA-FORK.md` *(new)* — this drift inventory.
 - Aligned PR review workflows, templates, and skills (originally `revit-aI/pyRevit#3`, ported from `develop` to `master`): `.github/workflows/{claude-review,pr-title,security-audit,thermo-review}.yml`, `.github/scripts/claude-review-scope.sh`, `.github/{PULL_REQUEST_TEMPLATE,pr-template,pr-review-bots}.md`, `.coderabbit.yaml`, `.claude/skills/`, `.agents/skills/`, `.gitignore`, and `AGENTS.md` PR rules. No runtime or binary changes.
+
+### 4. In-process isolation hooks for embedded `AgentHost`
+
+- **Why:** Architects who already have a separate pyRevit install loaded in Revit previously hit an assembly/state conflict when Frank Copilot booted its bundled pyRevit runtime. Letting an embedded host configure its paths, AppDomain storage slots, and pipe prefix in-process—and keeping IronPython's `clr.AddReference` inside the runtime's own `AssemblyLoadContext`—lets Frank Copilot coexist cleanly with any user-installed pyRevit across Revit 2023–2027 without touching process-wide `PYREVIT_*` environment variables, user AppDomain slots, or the user's `pyrevit-agent-<PID>` pipe.
+- **Behavior change:** Defaults are unchanged for standard pyRevit sessions.
+  - `PyRevitLabsConsts` adds static `PyRevitPathOverride`, `PyRevitProgramDataPathOverride`, `AgentPathOverride`, and `DomainStorageKeyPrefix` (checked before env vars).
+  - `PyRevitInstallScope` adds static `ConfigScopeOverride` and `IgnoreLocalConfigOverride` (checked before env vars).
+  - `DomainStorageKeys.SetKeyPrefix(string)` switches all AppDomain slot names and mirrors the prefix to `PyRevitLabsConsts.DomainStorageKeyPrefix` (read by `pyrevit/coreutils/envvars.py`).
+  - `AgentHost.PipeNamePrefix` defaults to `"pyrevit-agent"` and lets an embedded host bind its own pipe prefix.
+  - `IronPythonEngine` enters the runtime assembly's `AssemblyLoadContext` during `Start`/`Execute` on .NET (`.NET 8`/`10`) and preloads core `pyRevitLabs.*` assemblies into the script runtime.
+- **Files touched:**
+  - `dev/pyRevitLabs/pyRevitLabs.Common/Consts.cs`
+  - `dev/pyRevitLabs/pyRevitLabs.Common/PyRevitInstallScope.cs`
+  - `dev/pyRevitLabs.PyRevit.Runtime/EnvVariables.cs`
+  - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentHost.cs`
+  - `dev/pyRevitLabs.PyRevit.Runtime/IronPythonEngine.cs`
+  - `pyrevitlib/pyrevit/coreutils/envvars.py`
+  - `dev/pyRevitLoader/pyRevitExtensionParserTester/EnvDictionaryTests.cs`, `dev/pyRevitLabs/tests/pyRevitLabs.Configurations.Ini.Tests/HostIsolationOverrideTests.cs` *(new)*
+- **Rebase notes:** Small, self-contained additive properties/methods; apply directly on top of `v7.2.0+`.
 
 ## Updating this file
 
