@@ -103,10 +103,12 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         public long ViewId { get; set; }
         public string Name { get; set; }
         public string SheetNumber { get; set; }
+        public string SheetCollectionName { get; set; }
         public string Kind { get; set; }
         public bool Printable { get; set; }
         public bool IsSheet { get; set; }
         public bool IsSchedule { get; set; }
+        public long? ScheduleCategoryId { get; set; }
         public bool IsFloorPlan { get; set; }
         public long? LevelId { get; set; }
         public bool CropActive { get; set; }
@@ -138,6 +140,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         public Dictionary<long, List<long>> ViewToSheets { get; } = new Dictionary<long, List<long>>();
         public Dictionary<long, long> ElementToOwnerView { get; } = new Dictionary<long, long>();
         public Dictionary<long, long> ElementToLevel { get; } = new Dictionary<long, long>();
+        public Dictionary<long, long> ElementToCategoryId { get; } = new Dictionary<long, long>();
         public Dictionary<long, PreRunBox> ElementToWorldBox { get; } = new Dictionary<long, PreRunBox>();
         public Dictionary<long, PreRunViewMeta> Views { get; } = new Dictionary<long, PreRunViewMeta>();
 
@@ -171,6 +174,16 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
     internal static class AgentPreviewDiffPlanner {
         public const int MaxChangesPerView = 200;
         public const int SidecarVersion = 1;
+        private const double MoveToleranceFt = 0.01;
+
+        private static readonly HashSet<long> CascadeNoiseCategories = new HashSet<long> {
+            -2000833,
+            -2000834,
+            -2000160,
+            -2003600,
+            -2000095,
+            -2000096,
+        };
 
         public static List<PreviewDiffTarget> RankTargets(DiffRankInput input) {
             var max = Math.Max(1, Math.Min(AgentPreviewCaptureOptions.MaxAllowedViews, input.MaxViews));
@@ -188,17 +201,59 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 TryAddTarget(ordered, addedIds, input.ActiveViewId.Value, "Active view", input);
             if (ordered.Count > max)
                 ordered.RemoveRange(max, ordered.Count - max);
+            DisambiguateDuplicateLabels(ordered, input);
             return ordered;
+        }
+
+        public static bool HasGeometryMoved(PreviewElementInfo el, PreRunViewIndex preIndex) {
+            if (el == null || !el.IsModel3D)
+                return false;
+            if (el.IsAdded)
+                return true;
+            if (preIndex == null || preIndex.ElementToWorldBox.Count == 0)
+                return true;
+            if (!preIndex.ElementToWorldBox.TryGetValue(el.Id, out var pre))
+                return true;
+            return BoundsDiffer(el, pre);
+        }
+
+        public static bool HasPrimaryModelChange(
+            IReadOnlyList<PreviewElementInfo> afterChanged,
+            IReadOnlyList<long> deletedIds,
+            PreRunViewIndex preIndex) {
+            if (afterChanged != null && afterChanged.Any(el => el.IsModel3D && (el.IsAdded || HasGeometryMoved(el, preIndex))))
+                return true;
+            return deletedIds != null && preIndex != null
+                && deletedIds.Any(id => preIndex.ElementToWorldBox.ContainsKey(id));
+        }
+
+        private static bool BoundsDiffer(PreviewElementInfo el, PreRunBox pre) {
+            if (!el.MinX.HasValue || !el.MinY.HasValue || !el.MaxX.HasValue || !el.MaxY.HasValue)
+                return false;
+            if (Math.Abs(el.MinX.Value - pre.MinX) > MoveToleranceFt
+                || Math.Abs(el.MinY.Value - pre.MinY) > MoveToleranceFt
+                || Math.Abs(el.MaxX.Value - pre.MaxX) > MoveToleranceFt
+                || Math.Abs(el.MaxY.Value - pre.MaxY) > MoveToleranceFt)
+                return true;
+            if (el.MinZ.HasValue && Math.Abs(el.MinZ.Value - pre.MinZ) > MoveToleranceFt)
+                return true;
+            return el.MaxZ.HasValue && Math.Abs(el.MaxZ.Value - pre.MaxZ) > MoveToleranceFt;
         }
 
         public static void AppendShaded3DTarget(List<PreviewDiffTarget> targets, PreviewDiff3DFrame frame, int maxViews) {
             if (targets == null || frame == null)
                 return;
             var max = Math.Max(1, Math.Min(AgentPreviewCaptureOptions.MaxAllowedViews, maxViews));
-            if (targets.Count >= max && max >= 2)
+            var target3D = AgentPreviewDiffMath.BuildShaded3DTarget(frame);
+            if (targets.Count == 0) {
+                targets.Add(target3D);
+                return;
+            }
+            if (max < 2)
+                return;
+            if (targets.Count >= max)
                 targets.RemoveAt(max - 1);
-            if (targets.Count < max)
-                targets.Add(AgentPreviewDiffMath.BuildShaded3DTarget(frame));
+            targets.Insert(1, target3D);
         }
 
         private static bool HasUnresolvedExplicitSelector(DiffRankInput input) =>
@@ -228,57 +283,92 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
 
         private static ViewHitTally CollectViewHits(DiffRankInput input) {
             var tally = new ViewHitTally();
+            var hasPrimaryModel = HasPrimaryModelChange(input.AfterChanged, input.DeletedIds, input.PreIndex);
             if (input.AfterChanged != null) {
                 foreach (var el in input.AfterChanged)
-                    RecordElementHits(tally, el, input);
+                    RecordElementHits(tally, el, input, hasPrimaryModel);
             }
             if (input.DeletedIds != null && input.PreIndex != null) {
                 foreach (var id in input.DeletedIds)
-                    RecordDeletedHit(tally, id, input);
+                    RecordDeletedHit(tally, id, input, hasPrimaryModel);
             }
             return tally;
         }
 
-        private static void RecordElementHits(ViewHitTally tally, PreviewElementInfo el, DiffRankInput input) {
+        public static bool IsCascadeNoise(PreviewElementInfo el, PreRunViewIndex preIndex, bool hasPrimaryModel) {
+            if (!hasPrimaryModel || el.IsAdded)
+                return false;
+            if (el.CategoryId.HasValue && CascadeNoiseCategories.Contains(el.CategoryId.Value))
+                return true;
+            return el.IsModel3D && !HasGeometryMoved(el, preIndex);
+        }
+
+        private static void RecordElementHits(
+            ViewHitTally tally, PreviewElementInfo el, DiffRankInput input, bool hasPrimaryModel) {
+            if (IsCascadeNoise(el, input.PreIndex, hasPrimaryModel))
+                return;
             if (el.IsSheet) tally.Record(el.Id, el.Id, 10);
             else if (el.IsPrintableView) tally.Record(el.Id, el.Id, 5);
             if (el.PrintableOwnerViewId.HasValue) {
                 tally.Record(el.PrintableOwnerViewId.Value, el.Id, 1);
                 return;
             }
-            if (el.IsModel3D && el.LevelId.HasValue)
-                ScoreMatchingPlans(tally, el.Id, el.LevelId.Value, el.CenterX, el.CenterY, el.IsAdded ? 3 : 1, input);
+            if (el.CategoryId.HasValue)
+                ScoreMatchingSchedules(tally, el.Id, el.CategoryId.Value, hasPrimaryModel ? 2 : 12, input);
+            if (el.IsModel3D && el.LevelId.HasValue) {
+                var minX = el.MinX ?? el.CenterX;
+                var minY = el.MinY ?? el.CenterY;
+                var maxX = el.MaxX ?? el.CenterX;
+                var maxY = el.MaxY ?? el.CenterY;
+                ScoreMatchingPlans(tally, el.Id, el.LevelId.Value, minX, minY, maxX, maxY, el.IsAdded ? 3 : 1, input);
+            }
         }
 
-        private static void RecordDeletedHit(ViewHitTally tally, long id, DiffRankInput input) {
+        private static void RecordDeletedHit(
+            ViewHitTally tally, long id, DiffRankInput input, bool hasPrimaryModel) {
             if (input.PreIndex.ElementToOwnerView.TryGetValue(id, out var owner))
                 tally.Record(owner, id, 1);
             else if (input.PreIndex.Views.ContainsKey(id))
                 tally.Record(id, id, 5);
-            else if (input.PreIndex.ElementToLevel.TryGetValue(id, out var levelId)) {
-                input.PreIndex.ElementToWorldBox.TryGetValue(id, out var box);
-                ScoreMatchingPlans(tally, id, levelId, box?.CenterX, box?.CenterY, 3, input);
+            else {
+                if (input.PreIndex.ElementToCategoryId.TryGetValue(id, out var categoryId))
+                    ScoreMatchingSchedules(tally, id, categoryId, hasPrimaryModel ? 2 : 12, input);
+                if (input.PreIndex.ElementToLevel.TryGetValue(id, out var levelId)) {
+                    input.PreIndex.ElementToWorldBox.TryGetValue(id, out var box);
+                    ScoreMatchingPlans(tally, id, levelId, box?.MinX, box?.MinY, box?.MaxX, box?.MaxY, 3, input);
+                }
+            }
+        }
+
+        private static void ScoreMatchingSchedules(
+            ViewHitTally tally, long elementId, long categoryId, int weight, DiffRankInput input) {
+            var views = input.AfterViews ?? input.PreIndex?.Views;
+            if (views == null) return;
+            foreach (var meta in views.Values) {
+                if (meta.Printable && meta.IsSchedule && meta.ScheduleCategoryId == categoryId)
+                    tally.Record(meta.ViewId, elementId, weight);
             }
         }
 
         private static void ScoreMatchingPlans(
-            ViewHitTally tally, long elementId, long levelId, double? cx, double? cy, int baseWeight, DiffRankInput input) {
+            ViewHitTally tally, long elementId, long levelId,
+            double? minX, double? minY, double? maxX, double? maxY, int baseWeight, DiffRankInput input) {
             var views = input.AfterViews ?? input.PreIndex?.Views;
             if (views == null) return;
             foreach (var meta in views.Values) {
                 if (!meta.Printable || meta.IsSheet || meta.IsSchedule || meta.LevelId != levelId)
                     continue;
-                if (!ContainsPointInCrop(meta, cx, cy))
+                if (!OverlapsCrop(meta, minX, minY, maxX, maxY))
                     continue;
                 tally.Record(meta.ViewId, elementId, baseWeight * (meta.IsFloorPlan ? 2 : 1));
             }
         }
 
-        private static bool ContainsPointInCrop(PreRunViewMeta meta, double? cx, double? cy) {
-            if (!meta.CropActive || meta.CropSplit || !meta.HasWorldBounds || !cx.HasValue || !cy.HasValue)
+        private static bool OverlapsCrop(PreRunViewMeta meta, double? minX, double? minY, double? maxX, double? maxY) {
+            if (!meta.CropActive || !meta.HasWorldBounds || !minX.HasValue || !minY.HasValue || !maxX.HasValue || !maxY.HasValue)
                 return true;
-            return cx.Value >= meta.WorldMinX && cx.Value <= meta.WorldMaxX
-                && cy.Value >= meta.WorldMinY && cy.Value <= meta.WorldMaxY;
+            return maxX.Value >= meta.WorldMinX && minX.Value <= meta.WorldMaxX
+                && maxY.Value >= meta.WorldMinY && minY.Value <= meta.WorldMaxY;
         }
 
         private static void AddRankedSheets(
@@ -293,10 +383,34 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 foreach (var sheetId in SheetsHosting(kv.Key, input))
                     AccumulateSheetHit(sheetScores, sheetElements, sheetId, kv.Value, ids);
             }
-            foreach (var kv in sheetScores.OrderByDescending(k => k.Value).ThenBy(k => SortKey(k.Key, input))) {
+            var ranked = sheetScores
+                .OrderByDescending(k => k.Value)
+                .ThenBy(k => SheetCollectionRank(k.Key, input))
+                .ThenBy(k => SortKey(k.Key, input));
+            foreach (var kv in ranked) {
                 if (ordered.Count >= max) break;
                 var count = sheetElements.TryGetValue(kv.Key, out var set) ? set.Count : 0;
                 TryAddTarget(ordered, addedIds, kv.Key, FormatChangeCount(count), input);
+            }
+        }
+
+        private static int SheetCollectionRank(long viewId, DiffRankInput input) {
+            var meta = LookupView(viewId, input);
+            return string.IsNullOrWhiteSpace(meta?.SheetCollectionName) ? 0 : 1;
+        }
+
+        private static void DisambiguateDuplicateLabels(List<PreviewDiffTarget> ordered, DiffRankInput input) {
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var t in ordered) {
+                if (string.IsNullOrEmpty(t.Label)) continue;
+                counts.TryGetValue(t.Label, out var c);
+                counts[t.Label] = c + 1;
+            }
+            foreach (var t in ordered) {
+                if (!t.ViewId.HasValue || string.IsNullOrEmpty(t.Label) || counts[t.Label] <= 1) continue;
+                var coll = LookupView(t.ViewId.Value, input)?.SheetCollectionName;
+                if (!string.IsNullOrWhiteSpace(coll))
+                    t.Label = $"{t.Label} ({coll})";
             }
         }
 
@@ -478,9 +592,17 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             ViewSelector = "3d",
             Label = "3D · Model preview",
             Kind = "3d",
-            Reason = "Shaded 3D view",
+            Reason = Describe3DReason(frame?.DisplayStyle),
             Frame3D = frame,
         };
+
+        private static string Describe3DReason(string displayStyle) {
+            if (string.Equals(displayStyle, "wireframe", StringComparison.OrdinalIgnoreCase))
+                return "Wireframe 3D view";
+            if (string.Equals(displayStyle, "hidden_line", StringComparison.OrdinalIgnoreCase))
+                return "Hidden-line 3D view";
+            return "Shaded 3D view";
+        }
 
         public static JObject BuildSidecarJson(int primaryIndex, IReadOnlyList<PreviewDiffTarget> targets) {
             var views = new JArray();

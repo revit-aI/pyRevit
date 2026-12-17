@@ -78,10 +78,11 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             var sw = Stopwatch.StartNew();
             var dir = AgentPaths.CapturesDir;
             Directory.CreateDirectory(dir);
-            foreach (var target in pending.Targets) {
+            for (int i = 0; i < pending.Targets.Count; i++) {
+                var target = pending.Targets[i];
                 var primaryDone = !string.IsNullOrEmpty(pending.Targets[0].BeforePdf)
                     || !string.IsNullOrEmpty(pending.Targets[0].BeforeImage);
-                if (sw.ElapsedMilliseconds > TotalBeforeBudgetMs && primaryDone)
+                if (i > 1 && sw.ElapsedMilliseconds > TotalBeforeBudgetMs && primaryDone)
                     break;
                 CaptureBeforeForTarget(doc, target, dir, pending);
             }
@@ -102,7 +103,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             }
             if (targets.Count == 0)
                 return null;
-            return ExportAfterTargets(app, doc, guard, options, preIndex, captureFolder, targets);
+            return ExportAfterTargets(app, doc, guard, options, preIndex, captureFolder, targets, rankInput.AfterChanged);
         }
 
         private static bool ShouldIncludeShaded3D(
@@ -110,14 +111,18 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             IReadOnlyList<PreviewElementInfo> afterChanged,
             IReadOnlyList<long> deletedIds,
             PreRunViewIndex preIndex) {
-            var isAutoOrIso3D = options.IsAuto || IsExplicitIsometric3D(options);
-            if (!isAutoOrIso3D)
+            if (IsExplicitIsometric3D(options)) {
+                if (options.ExplicitElements != null)
+                    return true;
+                if (afterChanged != null && AgentPreviewCaptureOptions.ModelIdsToFrame(afterChanged).Count > 0)
+                    return true;
+                return Deleted3DIds(deletedIds, preIndex).Count > 0;
+            }
+            if (!options.IsAuto)
                 return false;
             if (options.ExplicitElements != null)
                 return true;
-            if (afterChanged != null && AgentPreviewCaptureOptions.ModelIdsToFrame(afterChanged).Count > 0)
-                return true;
-            return Deleted3DIds(deletedIds, preIndex).Count > 0;
+            return AgentPreviewDiffPlanner.HasPrimaryModelChange(afterChanged, deletedIds, preIndex);
         }
 
         private static bool IsExplicitIsometric3D(AgentPreviewCaptureOptions options) =>
@@ -183,11 +188,13 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             AgentPreviewCaptureOptions options) {
             if (options.ExplicitElements != null)
                 return options.ExplicitElements.Values<long>().Distinct().ToList();
-            var added = afterChanged?.Where(e => e.IsAdded && e.IsModel3D).Select(e => e.Id).ToList()
-                ?? new List<long>();
+            var primary = afterChanged?
+                .Where(e => e.IsModel3D && (e.IsAdded || AgentPreviewDiffPlanner.HasGeometryMoved(e, preIndex)))
+                .Select(e => e.Id)
+                .ToList() ?? new List<long>();
             var deleted = Deleted3DIds(deletedIds, preIndex);
-            if (added.Count > 0 || deleted.Count > 0)
-                return added.Concat(deleted).Distinct().ToList();
+            if (primary.Count > 0 || deleted.Count > 0)
+                return primary.Concat(deleted).Distinct().ToList();
             return afterChanged?.Where(e => e.IsModel3D).Select(e => e.Id).Distinct().ToList()
                 ?? new List<long>();
         }
@@ -236,24 +243,48 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
 
         private static PendingDiffCapture ExportAfterTargets(
             UIApplication app, Document doc, AgentRunGuard guard, AgentPreviewCaptureOptions options,
-            PreRunViewIndex preIndex, AgentExportFolder captureFolder, List<PreviewDiffTarget> targets) {
+            PreRunViewIndex preIndex, AgentExportFolder captureFolder, List<PreviewDiffTarget> targets,
+            IReadOnlyList<PreviewElementInfo> afterChanged) {
             var dir = AgentPaths.CapturesDir;
             Directory.CreateDirectory(dir);
             var folder = captureFolder ?? new AgentExportFolder(dir);
             var pending = new PendingDiffCapture {
                 DocumentTitle = doc.Title,
                 AddedIds = guard.Changes.AddedIds.Select(AgentIds.ToValue).ToList(),
-                ModifiedIds = guard.Changes.ModifiedIds.Select(AgentIds.ToValue).ToList(),
+                ModifiedIds = OrderModifiedIds(guard.Changes.ModifiedIds, afterChanged, guard.Changes.DeletedIds, preIndex),
                 DeletedIds = guard.Changes.DeletedIds.Select(AgentIds.ToValue).ToList(),
             };
             var sw = Stopwatch.StartNew();
             using (guard.SuspendForCapture(folder)) {
                 for (int i = 0; i < targets.Count; i++) {
-                    if (i > 0 && sw.ElapsedMilliseconds > AfterExportBudgetMs) break;
+                    if (i > 1 && sw.ElapsedMilliseconds > AfterExportBudgetMs) break;
                     ExportOneAfter(doc, targets[i], i == 0, dir, preIndex, pending);
                 }
             }
             return pending.PrimaryCapture != null ? pending : null;
+        }
+
+        private static List<long> OrderModifiedIds(
+            IReadOnlyList<ElementId> rawModified,
+            IReadOnlyList<PreviewElementInfo> afterChanged,
+            IReadOnlyList<ElementId> deletedIds,
+            PreRunViewIndex preIndex) {
+            var infoList = afterChanged ?? Array.Empty<PreviewElementInfo>();
+            var deletedRaw = deletedIds?.Select(AgentIds.ToValue).ToList() ?? new List<long>();
+            var hasPrimary = AgentPreviewDiffPlanner.HasPrimaryModelChange(infoList, deletedRaw, preIndex);
+            var infoById = new Dictionary<long, PreviewElementInfo>();
+            foreach (var info in infoList)
+                infoById[info.Id] = info;
+            var moved = new HashSet<long>(
+                infoList
+                .Where(e => !e.IsAdded && AgentPreviewDiffPlanner.HasGeometryMoved(e, preIndex))
+                .Select(e => e.Id));
+            return rawModified
+                .Select(AgentIds.ToValue)
+                .Where(id => !infoById.TryGetValue(id, out var info)
+                    || !AgentPreviewDiffPlanner.IsCascadeNoise(info, preIndex, hasPrimary))
+                .OrderByDescending(id => moved.Contains(id))
+                .ToList();
         }
 
         private static void ExportOneAfter(
@@ -505,7 +536,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 if (xforms == null || xforms.Count == 0) continue;
                 var toProj = xforms[0].GetModelToProjectionTransform();
                 var toSheet = vp.GetProjectionToSheetTransform();
-                var rect = ProjectTransformedBox(bb, p => toSheet.OfPoint(toProj.OfPoint(p)), frame);
+                var vpOutline = vp.GetBoxOutline();
+                var rect = ProjectTransformedBox(bb, p => toSheet.OfPoint(toProj.OfPoint(p)), frame, vpOutline);
                 if (rect != null) return rect;
             }
             return null;
@@ -522,7 +554,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             return true;
         }
 
-        private static PreviewDiffRect ProjectTransformedBox(BoundingBoxXYZ bb, Func<XYZ, XYZ> map, PreviewDiffFrame frame) {
+        private static PreviewDiffRect ProjectTransformedBox(
+            BoundingBoxXYZ bb, Func<XYZ, XYZ> map, PreviewDiffFrame frame, Outline clipOutline = null) {
             var tr = bb.Transform ?? Transform.Identity;
             double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
             foreach (var cx in new[] { bb.Min.X, bb.Max.X })
@@ -533,6 +566,13 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 if (p.Y < minY) minY = p.Y;
                 if (p.X > maxX) maxX = p.X;
                 if (p.Y > maxY) maxY = p.Y;
+            }
+            if (clipOutline != null) {
+                minX = Math.Max(minX, clipOutline.MinimumPoint.X);
+                minY = Math.Max(minY, clipOutline.MinimumPoint.Y);
+                maxX = Math.Min(maxX, clipOutline.MaximumPoint.X);
+                maxY = Math.Min(maxY, clipOutline.MaximumPoint.Y);
+                if (maxX <= minX || maxY <= minY) return null;
             }
             return AgentPreviewDiffMath.ProjectToNormalized(minX, minY, maxX, maxY, frame);
         }
@@ -551,7 +591,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             Document doc, Dictionary<long, PreRunViewMeta> views, Dictionary<long, List<long>> viewToSheets) {
             foreach (var view in new FilteredElementCollector(doc).OfClass(typeof(View)).Cast<View>()) {
                 if (view.IsTemplate) continue;
-                var meta = BuildViewMeta(view);
+                var meta = BuildViewMeta(doc, view);
                 views[meta.ViewId] = meta;
             }
             foreach (var vp in new FilteredElementCollector(doc).OfClass(typeof(Viewport)).Cast<Viewport>())
@@ -560,19 +600,22 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 AddHost(viewToSheets, AgentIds.ToValue(si.ScheduleId), AgentIds.ToValue(si.OwnerViewId));
         }
 
-        private static PreRunViewMeta BuildViewMeta(View view) {
+        private static PreRunViewMeta BuildViewMeta(Document doc, View view) {
             var sheet = view as ViewSheet;
             var plan = view as ViewPlan;
+            var schedule = view as ViewSchedule;
             var cb = TryCropBox(view);
             var level = plan?.GenLevel;
             var meta = new PreRunViewMeta {
                 ViewId = AgentIds.ToValue(view.Id),
                 Name = view.Name,
                 SheetNumber = sheet?.SheetNumber,
+                SheetCollectionName = ReadSheetCollectionName(doc, sheet),
                 Kind = ViewKindName(view),
                 Printable = AgentPreviewCapture.IsPrintable(view),
                 IsSheet = sheet != null,
-                IsSchedule = view is ViewSchedule,
+                IsSchedule = schedule != null,
+                ScheduleCategoryId = ReadScheduleCategoryId(schedule),
                 IsFloorPlan = view.ViewType == ViewType.FloorPlan,
                 LevelId = level != null ? (long?)AgentIds.ToValue(level.Id) : null,
                 CropActive = cb != null && view.CropBoxActive,
@@ -585,6 +628,33 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             };
             PopulateWorldCropBounds(meta, cb);
             return meta;
+        }
+
+        private static string ReadSheetCollectionName(Document doc, ViewSheet sheet) {
+            if (doc == null || sheet == null) return null;
+            try {
+                var prop = typeof(ViewSheet).GetProperty("SheetCollectionId");
+                if (prop == null) return null;
+                var collId = prop.GetValue(sheet) as ElementId;
+                if (collId == null || collId == ElementId.InvalidElementId) return null;
+                var name = doc.GetElement(collId)?.Name?.Trim();
+                return string.IsNullOrEmpty(name) ? null : name;
+            }
+            catch (Exception) {
+                return null;
+            }
+        }
+
+        private static long? ReadScheduleCategoryId(ViewSchedule schedule) {
+            if (schedule == null) return null;
+            try {
+                var catId = schedule.Definition?.CategoryId;
+                if (catId == null || catId == ElementId.InvalidElementId) return null;
+                return AgentIds.ToValue(catId);
+            }
+            catch (Exception) {
+                return null;
+            }
         }
 
         private static void PopulateWorldCropBounds(PreRunViewMeta meta, BoundingBoxXYZ cb) {
@@ -639,6 +709,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
 
         private static void IndexPreRunModelElement(Element el, PreRunViewIndex index, ref int boxed) {
             var id = AgentIds.ToValue(el.Id);
+            if (el.Category != null)
+                index.ElementToCategoryId[id] = AgentIds.ToValue(el.Category.Id);
             var levelId = AgentPreviewCapture.ResolveModelLevelId(el);
             if (levelId.HasValue)
                 index.ElementToLevel[id] = levelId.Value;

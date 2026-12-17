@@ -419,6 +419,42 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
             });
             Assert.Equal(22, deletedWestWall[0].ViewId);
             Assert.DoesNotContain(deletedWestWall, t => t.ViewId == 20);
+
+            pre.Views[13] = new PreRunViewMeta {
+                ViewId = 13, Name = "L4 Shaped Core", Kind = "plan", Printable = true, IsFloorPlan = true, LevelId = 400,
+                CropActive = true, CropSplit = true, HasWorldBounds = true, WorldMinX = 0, WorldMinY = 0, WorldMaxX = 20, WorldMaxY = 20,
+            };
+            pre.Views[23] = new PreRunViewMeta {
+                ViewId = 23, Name = "Enlarged Cores", SheetNumber = "A403", Kind = "sheet", Printable = true, IsSheet = true,
+            };
+            pre.AddSheetHost(13, 23);
+            afterHosts[13] = new System.Collections.Generic.List<long> { 23 };
+
+            var outsideShaped = AgentPreviewDiffPlanner.RankTargets(new DiffRankInput {
+                ActiveViewId = 99,
+                ActiveViewPrintable = true,
+                AfterChanged = new[] {
+                    new PreviewElementInfo { Id = 702, IsAdded = true, IsModel3D = true, LevelId = 400, MinX = 50, MinY = 50, MaxX = 60, MaxY = 51 },
+                },
+                PreIndex = pre,
+                AfterViews = new System.Collections.Generic.Dictionary<long, PreRunViewMeta>(pre.Views),
+                AfterViewToSheets = afterHosts,
+                MaxViews = 5,
+            });
+            Assert.DoesNotContain(outsideShaped, t => t.ViewId == 23);
+
+            pre.ElementToLevel[890] = 400;
+            pre.ElementToWorldBox[890] = new PreRunBox { MinX = 10, MinY = 10, MinZ = 0, MaxX = 70, MaxY = 12, MaxZ = 10 };
+            var crossingCrop = AgentPreviewDiffPlanner.RankTargets(new DiffRankInput {
+                ActiveViewId = 99,
+                ActiveViewPrintable = true,
+                DeletedIds = new long[] { 890 },
+                PreIndex = pre,
+                AfterViews = new System.Collections.Generic.Dictionary<long, PreRunViewMeta>(pre.Views),
+                AfterViewToSheets = afterHosts,
+                MaxViews = 5,
+            });
+            Assert.Contains(crossingCrop, t => t.ViewId == 23);
         }
 
         [Fact]
@@ -475,21 +511,92 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
             var targets = new List<PreviewDiffTarget> {
                 new PreviewDiffTarget { Key = "v-1", Label = "A101 · Plan 1", Kind = "sheet", AfterPdf = "/tmp/1.pdf" },
                 new PreviewDiffTarget { Key = "v-2", Label = "A102 · Plan 2", Kind = "sheet", AfterPdf = "/tmp/2.pdf" },
+                new PreviewDiffTarget { Key = "v-3", Label = "A103 · Plan 3", Kind = "sheet", AfterPdf = "/tmp/3.pdf" },
             };
-            AgentPreviewDiffPlanner.AppendShaded3DTarget(targets, frame3D, maxViews: 2);
-            Assert.Equal(2, targets.Count);
+            AgentPreviewDiffPlanner.AppendShaded3DTarget(targets, frame3D, maxViews: 3);
+            Assert.Equal(3, targets.Count);
             Assert.Equal("v-1", targets[0].Key);
             Assert.Equal("v-3d", targets[1].Key);
+            Assert.Equal("v-2", targets[2].Key);
             Assert.True(targets[1].IsShaded3D);
             targets[1].BeforeImage = "/tmp/captures/cap-3d-before.png";
             targets[1].AfterImage = "/tmp/captures/cap-3d.png";
 
             var json = AgentPreviewDiffMath.BuildSidecarJson(0, targets);
             var views = (JArray)json["views"];
-            Assert.Equal(2, views.Count);
+            Assert.Equal(3, views.Count);
             Assert.Equal("3d", views[1]["kind"].Value<string>());
+            Assert.Equal("Wireframe 3D view", views[1]["reason"].Value<string>());
             Assert.Equal("/tmp/captures/cap-3d-before.png", views[1]["beforeImage"].Value<string>());
             Assert.Equal("/tmp/captures/cap-3d.png", views[1]["afterImage"].Value<string>());
+        }
+
+        [Fact]
+        public void DiffPlannerIgnoresStationaryCascadeAndDisambiguatesSheetCollections() {
+            var pre = new PreRunViewIndex();
+            pre.ElementToWorldBox[701] = new PreRunBox { MinX = 10, MinY = 10, MinZ = 0, MaxX = 12, MaxY = 12, MaxZ = 4 };
+            var views = new Dictionary<long, PreRunViewMeta> {
+                [10] = new PreRunViewMeta { ViewId = 10, Name = "L4_SD", Kind = "plan", Printable = true, IsFloorPlan = true, LevelId = 4 },
+                [11] = new PreRunViewMeta { ViewId = 11, Name = "L4", Kind = "plan", Printable = true, IsFloorPlan = true, LevelId = 4 },
+                [12] = new PreRunViewMeta { ViewId = 12, Name = "L4 Life Safety", Kind = "plan", Printable = true, IsFloorPlan = true, LevelId = 4 },
+                [20] = new PreRunViewMeta { ViewId = 20, Name = "Fourth Floor Plan", SheetNumber = "A104", SheetCollectionName = "Schematic Design", Kind = "sheet", Printable = true, IsSheet = true },
+                [21] = new PreRunViewMeta { ViewId = 21, Name = "Fourth Floor Plan", SheetNumber = "A104", Kind = "sheet", Printable = true, IsSheet = true },
+                [22] = new PreRunViewMeta { ViewId = 22, Name = "Fourth Floor Life Safety", SheetNumber = "G104", Kind = "sheet", Printable = true, IsSheet = true },
+            };
+            var hosts = new Dictionary<long, List<long>> {
+                [10] = new List<long> { 20 },
+                [11] = new List<long> { 21 },
+                [12] = new List<long> { 22 },
+            };
+            var changed = new[] {
+                new PreviewElementInfo { Id = 700, IsAdded = true, IsModel3D = true, LevelId = 4, MinX = 0, MinY = 0, MaxX = 10, MaxY = 1 },
+                new PreviewElementInfo { Id = 701, IsAdded = false, IsModel3D = true, LevelId = 4, MinX = 10, MinY = 10, MinZ = 0, MaxX = 12, MaxY = 12, MaxZ = 4 },
+                new PreviewElementInfo { Id = 702, IsAdded = false, CategoryId = -2000833, PrintableOwnerViewId = 12 },
+            };
+            var targets = AgentPreviewDiffPlanner.RankTargets(new DiffRankInput {
+                AfterChanged = changed,
+                PreIndex = pre,
+                AfterViews = views,
+                AfterViewToSheets = hosts,
+                MaxViews = 5,
+            });
+            Assert.Equal(3, targets.Count);
+            Assert.Equal("v-21", targets[0].Key);
+            Assert.Equal("A104 · Fourth Floor Plan", targets[0].Label);
+            Assert.Equal("1 change", targets[0].Reason);
+            Assert.Equal("v-22", targets[1].Key);
+            Assert.Equal("v-20", targets[2].Key);
+            Assert.Equal("A104 · Fourth Floor Plan (Schematic Design)", targets[2].Label);
+        }
+
+        [Fact]
+        public void DiffPlannerRanksMatchingScheduleFirstForParameterOnlyEdits() {
+            var pre = new PreRunViewIndex();
+            pre.ElementToWorldBox[800] = new PreRunBox { MinX = 0, MinY = 0, MinZ = 0, MaxX = 3, MaxY = 1, MaxZ = 7 };
+            var views = new Dictionary<long, PreRunViewMeta> {
+                [10] = new PreRunViewMeta { ViewId = 10, Name = "L1", Kind = "plan", Printable = true, IsFloorPlan = true, LevelId = 1 },
+                [11] = new PreRunViewMeta { ViewId = 11, Name = "Door Schedule", Kind = "schedule", Printable = true, IsSchedule = true, ScheduleCategoryId = -2000023 },
+                [20] = new PreRunViewMeta { ViewId = 20, Name = "First Floor Plan", SheetNumber = "A101", Kind = "sheet", Printable = true, IsSheet = true },
+                [21] = new PreRunViewMeta { ViewId = 21, Name = "Door Schedule", SheetNumber = "A601", Kind = "sheet", Printable = true, IsSheet = true },
+            };
+            var hosts = new Dictionary<long, List<long>> {
+                [10] = new List<long> { 20 },
+                [11] = new List<long> { 21 },
+            };
+            var changed = new[] {
+                new PreviewElementInfo { Id = 800, IsAdded = false, IsModel3D = true, CategoryId = -2000023, LevelId = 1, MinX = 0, MinY = 0, MinZ = 0, MaxX = 3, MaxY = 1, MaxZ = 7 },
+            };
+            Assert.False(AgentPreviewDiffPlanner.HasPrimaryModelChange(changed, new long[0], pre));
+            var targets = AgentPreviewDiffPlanner.RankTargets(new DiffRankInput {
+                AfterChanged = changed,
+                PreIndex = pre,
+                AfterViews = views,
+                AfterViewToSheets = hosts,
+                MaxViews = 5,
+            });
+            Assert.Equal(2, targets.Count);
+            Assert.Equal("v-21", targets[0].Key);
+            Assert.Equal("A601 · Door Schedule", targets[0].Label);
         }
     }
 }
