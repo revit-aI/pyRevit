@@ -359,9 +359,9 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 var pngPath = AgentCapture.ExportFramed3DPng(doc, dir, stem3d, target.Frame3D);
                 if (!string.IsNullOrEmpty(pngPath)) {
                     AgentCapture.ScaleDown(pngPath, target.Frame3D.Width, out _, out _);
-                    var pdfPath = target.Frame3D.IsVectorStyle ? AgentPreviewPdfPolicy.FindExportedPdf(dir, stem3d) : null;
-                    if (!string.IsNullOrEmpty(pdfPath))
-                        target.BeforePdf = pdfPath;
+                    var pdf3d = target.Frame3D.IsVectorStyle ? AgentPreviewPdfPolicy.FindExportedPdf(dir, stem3d) : null;
+                    if (!string.IsNullOrEmpty(pdf3d))
+                        target.BeforePdf = pdf3d;
                     else
                         target.BeforeImage = pngPath;
                 }
