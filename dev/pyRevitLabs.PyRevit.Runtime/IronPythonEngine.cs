@@ -117,9 +117,12 @@ namespace PyRevitLabs.PyRevit.Runtime {
             SetupArguments(ref runtime);
         }
 
+        /// <summary>
+        /// Preloads this runtime's own loader and pyRevitLabs assemblies into the script engine so
+        /// <c>clr.AddReference</c> resolves inside this runtime's load context even when another
+        /// copy of pyRevit is loaded in the same Revit process.
+        /// </summary>
         private static void LoadCoreAssemblies(Microsoft.Scripting.Hosting.ScriptEngine engine) {
-            // Preload our own runtime and pyRevitLabs assemblies so clr.AddReference resolves
-            // inside this runtime's load context even when another pyRevit copy is loaded.
             engine.Runtime.LoadAssembly(typeof(PyRevitLoader.ScriptExecutor).Assembly);
             engine.Runtime.LoadAssembly(typeof(ScriptExecutor).Assembly);
             engine.Runtime.LoadAssembly(typeof(pyRevitLabs.Common.PyRevitLabsConsts).Assembly);
