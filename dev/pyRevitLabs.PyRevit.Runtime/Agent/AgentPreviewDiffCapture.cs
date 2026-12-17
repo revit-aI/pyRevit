@@ -78,10 +78,11 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             var sw = Stopwatch.StartNew();
             var dir = AgentPaths.CapturesDir;
             Directory.CreateDirectory(dir);
-            foreach (var target in pending.Targets) {
+            for (int i = 0; i < pending.Targets.Count; i++) {
+                var target = pending.Targets[i];
                 var primaryDone = !string.IsNullOrEmpty(pending.Targets[0].BeforePdf)
                     || !string.IsNullOrEmpty(pending.Targets[0].BeforeImage);
-                if (sw.ElapsedMilliseconds > TotalBeforeBudgetMs && primaryDone)
+                if (i > 1 && sw.ElapsedMilliseconds > TotalBeforeBudgetMs && primaryDone)
                     break;
                 CaptureBeforeForTarget(doc, target, dir, pending);
             }
@@ -249,7 +250,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             var sw = Stopwatch.StartNew();
             using (guard.SuspendForCapture(folder)) {
                 for (int i = 0; i < targets.Count; i++) {
-                    if (i > 0 && sw.ElapsedMilliseconds > AfterExportBudgetMs) break;
+                    if (i > 1 && sw.ElapsedMilliseconds > AfterExportBudgetMs) break;
                     ExportOneAfter(doc, targets[i], i == 0, dir, preIndex, pending);
                 }
             }
@@ -505,7 +506,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 if (xforms == null || xforms.Count == 0) continue;
                 var toProj = xforms[0].GetModelToProjectionTransform();
                 var toSheet = vp.GetProjectionToSheetTransform();
-                var rect = ProjectTransformedBox(bb, p => toSheet.OfPoint(toProj.OfPoint(p)), frame);
+                var vpOutline = vp.GetBoxOutline();
+                var rect = ProjectTransformedBox(bb, p => toSheet.OfPoint(toProj.OfPoint(p)), frame, vpOutline);
                 if (rect != null) return rect;
             }
             return null;
@@ -522,7 +524,8 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
             return true;
         }
 
-        private static PreviewDiffRect ProjectTransformedBox(BoundingBoxXYZ bb, Func<XYZ, XYZ> map, PreviewDiffFrame frame) {
+        private static PreviewDiffRect ProjectTransformedBox(
+            BoundingBoxXYZ bb, Func<XYZ, XYZ> map, PreviewDiffFrame frame, Outline clipOutline = null) {
             var tr = bb.Transform ?? Transform.Identity;
             double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
             foreach (var cx in new[] { bb.Min.X, bb.Max.X })
@@ -533,6 +536,13 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 if (p.Y < minY) minY = p.Y;
                 if (p.X > maxX) maxX = p.X;
                 if (p.Y > maxY) maxY = p.Y;
+            }
+            if (clipOutline != null) {
+                minX = Math.Max(minX, clipOutline.MinimumPoint.X);
+                minY = Math.Max(minY, clipOutline.MinimumPoint.Y);
+                maxX = Math.Min(maxX, clipOutline.MaximumPoint.X);
+                maxY = Math.Min(maxY, clipOutline.MaximumPoint.Y);
+                if (maxX <= minX || maxY <= minY) return null;
             }
             return AgentPreviewDiffMath.ProjectToNormalized(minX, minY, maxX, maxY, frame);
         }

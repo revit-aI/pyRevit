@@ -23,6 +23,10 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
         public long? LevelId { get; set; }
         public double? CenterX { get; set; }
         public double? CenterY { get; set; }
+        public double? MinX { get; set; }
+        public double? MinY { get; set; }
+        public double? MaxX { get; set; }
+        public double? MaxY { get; set; }
     }
 
     internal sealed class PreviewAutoTarget {

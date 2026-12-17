@@ -149,6 +149,10 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 LevelId = isModel3D ? ResolveModelLevelId(element) : null,
                 CenterX = bb != null ? (double?)((bb.Min.X + bb.Max.X) * 0.5) : null,
                 CenterY = bb != null ? (double?)((bb.Min.Y + bb.Max.Y) * 0.5) : null,
+                MinX = bb != null ? (double?)bb.Min.X : null,
+                MinY = bb != null ? (double?)bb.Min.Y : null,
+                MaxX = bb != null ? (double?)bb.Max.X : null,
+                MaxY = bb != null ? (double?)bb.Max.Y : null,
             };
         }
 

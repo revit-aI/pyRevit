@@ -419,6 +419,42 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
             });
             Assert.Equal(22, deletedWestWall[0].ViewId);
             Assert.DoesNotContain(deletedWestWall, t => t.ViewId == 20);
+
+            pre.Views[13] = new PreRunViewMeta {
+                ViewId = 13, Name = "L4 Shaped Core", Kind = "plan", Printable = true, IsFloorPlan = true, LevelId = 400,
+                CropActive = true, CropSplit = true, HasWorldBounds = true, WorldMinX = 0, WorldMinY = 0, WorldMaxX = 20, WorldMaxY = 20,
+            };
+            pre.Views[23] = new PreRunViewMeta {
+                ViewId = 23, Name = "Enlarged Cores", SheetNumber = "A403", Kind = "sheet", Printable = true, IsSheet = true,
+            };
+            pre.AddSheetHost(13, 23);
+            afterHosts[13] = new System.Collections.Generic.List<long> { 23 };
+
+            var outsideShaped = AgentPreviewDiffPlanner.RankTargets(new DiffRankInput {
+                ActiveViewId = 99,
+                ActiveViewPrintable = true,
+                AfterChanged = new[] {
+                    new PreviewElementInfo { Id = 702, IsAdded = true, IsModel3D = true, LevelId = 400, MinX = 50, MinY = 50, MaxX = 60, MaxY = 51 },
+                },
+                PreIndex = pre,
+                AfterViews = new System.Collections.Generic.Dictionary<long, PreRunViewMeta>(pre.Views),
+                AfterViewToSheets = afterHosts,
+                MaxViews = 5,
+            });
+            Assert.DoesNotContain(outsideShaped, t => t.ViewId == 23);
+
+            pre.ElementToLevel[890] = 400;
+            pre.ElementToWorldBox[890] = new PreRunBox { MinX = 10, MinY = 10, MinZ = 0, MaxX = 70, MaxY = 12, MaxZ = 10 };
+            var crossingCrop = AgentPreviewDiffPlanner.RankTargets(new DiffRankInput {
+                ActiveViewId = 99,
+                ActiveViewPrintable = true,
+                DeletedIds = new long[] { 890 },
+                PreIndex = pre,
+                AfterViews = new System.Collections.Generic.Dictionary<long, PreRunViewMeta>(pre.Views),
+                AfterViewToSheets = afterHosts,
+                MaxViews = 5,
+            });
+            Assert.Contains(crossingCrop, t => t.ViewId == 23);
         }
 
         [Fact]
@@ -475,18 +511,20 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent.Tests {
             var targets = new List<PreviewDiffTarget> {
                 new PreviewDiffTarget { Key = "v-1", Label = "A101 · Plan 1", Kind = "sheet", AfterPdf = "/tmp/1.pdf" },
                 new PreviewDiffTarget { Key = "v-2", Label = "A102 · Plan 2", Kind = "sheet", AfterPdf = "/tmp/2.pdf" },
+                new PreviewDiffTarget { Key = "v-3", Label = "A103 · Plan 3", Kind = "sheet", AfterPdf = "/tmp/3.pdf" },
             };
-            AgentPreviewDiffPlanner.AppendShaded3DTarget(targets, frame3D, maxViews: 2);
-            Assert.Equal(2, targets.Count);
+            AgentPreviewDiffPlanner.AppendShaded3DTarget(targets, frame3D, maxViews: 3);
+            Assert.Equal(3, targets.Count);
             Assert.Equal("v-1", targets[0].Key);
             Assert.Equal("v-3d", targets[1].Key);
+            Assert.Equal("v-2", targets[2].Key);
             Assert.True(targets[1].IsShaded3D);
             targets[1].BeforeImage = "/tmp/captures/cap-3d-before.png";
             targets[1].AfterImage = "/tmp/captures/cap-3d.png";
 
             var json = AgentPreviewDiffMath.BuildSidecarJson(0, targets);
             var views = (JArray)json["views"];
-            Assert.Equal(2, views.Count);
+            Assert.Equal(3, views.Count);
             Assert.Equal("3d", views[1]["kind"].Value<string>());
             Assert.Equal("/tmp/captures/cap-3d-before.png", views[1]["beforeImage"].Value<string>());
             Assert.Equal("/tmp/captures/cap-3d.png", views[1]["afterImage"].Value<string>());
