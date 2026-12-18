@@ -40,7 +40,7 @@ We maintain **three** intentional functional drifts on top of upstream `v7.1.0.2
   - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentRunService.cs` — pre-resolves `AgentExportFolder` for `AgentPaths.CapturesDir`, runs `AgentPreviewCapture.Capture` on `DryRunRolledBack`, surfaces `rollback_failure`, and strips `image_base64` from `response.json`.
   - `dev/pyRevitLabs/pyRevitCLI/PyRevitMcpRunResults.cs` — preserves `preview_capture` and `rollback_failure` in compact MCP results.
   - `dev/pyRevitLabs/pyRevitCLI/PyRevitMcpServer.cs` — forwards `preview_capture` on non-query runs, adds it to `run_modify` schema, and lifts its PNG into an MCP image block.
-  - `dev/pyRevitLabs/tests/pyRevitLabs.PyRevit.Runtime.Agent.Tests/AgentPreviewCaptureTests.cs` *(new)*, `RevitTestDoubles.cs`, `pyRevitLabs.PyRevit.Runtime.Agent.Tests.csproj` — unit tests for options, auto-target selection, guard suspension, and trim math.
+  - `dev/pyRevitLabs/tests/pyRevitLabs.PyRevit.Runtime.Agent.Tests/AgentPreviewCaptureTests.cs` *(new)*, `AgentChangeDeltaPlanTests.cs` *(new)*, `RevitTestDoubles.cs`, `pyRevitLabs.PyRevit.Runtime.Agent.Tests.csproj` — unit tests for options, auto-target selection, guard suspension, trim math, and deterministic parameter deltas.
   - `dev/pyRevitLabs/tests/pyRevitCLI.Tests/McpRunResultsTests.cs`, `McpServerTests.cs` — unit tests for MCP forwarding and image lifting.
 - **Rebase notes:** Upstream `develop` already contains `AgentExportFolder.cs` and `AgentRunGuard.RollbackFailureReason`. When rebasing onto `v7.2.0+`, drop our backported `AgentExportFolder.cs` and update `AgentPreviewCapture.cs` to pass `(app, doc, request)` to `AgentCapture.Capture` and use `AgentDocuments.ActiveUIDocumentFor(app, doc)`.
 
@@ -52,7 +52,6 @@ We maintain **three** intentional functional drifts on top of upstream `v7.1.0.2
   - `AgentHost.Configure` starts normally in elevated Revit instead of stopping.
   - `AgentPipeServer` creates every pipe natively via `CreateNamedPipe` with `FILE_FLAG_FIRST_PIPE_INSTANCE` and `PIPE_REJECT_REMOTE_CLIENTS` on both .NET Framework and .NET Core.
   - When the host token is High integrity (`S-1-16-12288`, `0x3000`) or above, the pipe security descriptor adds a Mandatory Integrity Label SACL (`S:(ML;;NWNR;;;<integritySid>)`) blocking unelevated clients of the same user from reading or writing the pipe; token integrity lookup fails closed if it cannot be determined.
-  - Deterministic dry-run parameter deltas & levels (`#14`): snapshots sampled element levels and formatted parameter values before rollback, then reads the rolled-back Before state to attach `level` on added/modified elements and top-3 priority-sorted `deltas` (`{ name, before, after }`) on modified elements, sorting directly edited elements ahead of Revit regeneration cascades.
 - **Files touched:**
   - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentHost.cs` — removes `IsElevated()` refusal and updates remarks.
   - `dev/pyRevitLabs.PyRevit.Runtime/Agent/AgentPipeServer.cs` — unified native pipe creation with `PIPE_REJECT_REMOTE_CLIENTS` and High+ mandatory integrity label SACL.
@@ -74,7 +73,6 @@ We maintain **three** intentional functional drifts on top of upstream `v7.1.0.2
   - `DomainStorageKeys.SetKeyPrefix(string)` switches all AppDomain slot names and mirrors the prefix to `PyRevitLabsConsts.DomainStorageKeyPrefix` (read by `pyrevit/coreutils/envvars.py`).
   - `AgentHost.PipeNamePrefix` defaults to `"pyrevit-agent"` and lets an embedded host bind its own pipe prefix.
   - `IronPythonEngine` enters the runtime assembly's `AssemblyLoadContext` during `Start`/`Execute` on .NET (`.NET 8`/`10`) and preloads core `pyRevitLabs.*` assemblies into the script runtime.
-  - Deterministic dry-run parameter deltas & levels (`#14`): snapshots sampled element levels and formatted parameter values before rollback, then reads the rolled-back Before state to attach `level` on added/modified elements and top-3 priority-sorted `deltas` (`{ name, before, after }`) on modified elements, sorting directly edited elements ahead of Revit regeneration cascades.
 - **Files touched:**
   - `dev/pyRevitLabs/pyRevitLabs.Common/Consts.cs`
   - `dev/pyRevitLabs/pyRevitLabs.Common/PyRevitInstallScope.cs`

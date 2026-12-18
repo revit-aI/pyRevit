@@ -6,7 +6,9 @@ using pyRevitLabs.Json.Linq;
 using PyRevitLabs.PyRevit.Runtime.Agent;
 
 namespace pyRevitLabs.PyRevit.Runtime.Agent.Tests {
-    public class AgentChangeDeltaPlanTests {
+    [Trait("Environment", "HostFree")]
+    [Trait("Level", "Unit")]
+    public sealed class AgentChangeDeltaPlanTests {
         private static ChangeElementSnapshot Snapshot(
             long id,
             string level,
