@@ -235,6 +235,7 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                 AgentExportFolder captureExportFolder = null;
                 PreRunViewIndex preRunViewIndex = null;
                 PendingDiffCapture pendingDiff = null;
+                AfterChangeSnapshot afterDeltas = null;
                 if (request.PreviewCapture != null) {
                     Directory.CreateDirectory(AgentPaths.CapturesDir);
                     captureExportFolder = new AgentExportFolder(AgentPaths.CapturesDir);
@@ -260,6 +261,11 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                                 + "(for example an opening wider than its host wall) and run again.",
                                 null);
                         var changes = doc != null ? guard.Changes.Describe(doc, MaxChangeSamples) : guard.Changes.Summarize();
+                        if (doc != null) {
+                            afterDeltas = AgentChangeDeltaCapture.SnapshotAfter(
+                                doc, guard.Changes.AddedIds, guard.Changes.ModifiedIds, MaxChangeSamples);
+                            AgentChangeDeltaPlan.ApplyLevels(changes, afterDeltas.Levels);
+                        }
                         var otherDocuments = guard.DescribeOtherDocuments();
                         if (otherDocuments.Count > 0)
                             changes["other_documents"] = otherDocuments;
@@ -330,20 +336,26 @@ namespace PyRevitLabs.PyRevit.Runtime.Agent {
                         logger.Error("Agent run {0}: {1}", runId, lostByRollback);
                         warnings.Add(lostByRollback);
                     }
-                    else if (pendingDiff != null && response.Value<string>("decision") == "rolled_back") {
-                        try {
-                            AgentPreviewDiffCapture.CompleteBeforeAndWriteSidecar(doc, pendingDiff);
-                            timings.Lap("preview_diff_before");
+                    else if (response.Value<string>("decision") == "rolled_back") {
+                        if (afterDeltas != null && response["changes"] is JObject rolledBackChanges) {
+                            AgentChangeDeltaCapture.CompleteBeforeAndAttach(doc, rolledBackChanges, afterDeltas);
+                            timings.Lap("change_deltas");
                         }
-                        catch (Exception ex) {
-                            var failure = ExtractRollbackFailure(ex);
-                            if (!string.IsNullOrEmpty(failure)) {
-                                response["status"] = "error";
-                                response["decision"] = "rollback_incomplete";
-                                response["rollback_failure"] = failure;
-                                SetErrorIfMissing(context, "rollback_incomplete",
-                                    "The host could not roll back a temporary preview capture, so its changes may remain in the active document. "
-                                    + "Ask the user to undo them in Revit or close the document without saving.");
+                        if (pendingDiff != null) {
+                            try {
+                                AgentPreviewDiffCapture.CompleteBeforeAndWriteSidecar(doc, pendingDiff);
+                                timings.Lap("preview_diff_before");
+                            }
+                            catch (Exception ex) {
+                                var failure = ExtractRollbackFailure(ex);
+                                if (!string.IsNullOrEmpty(failure)) {
+                                    response["status"] = "error";
+                                    response["decision"] = "rollback_incomplete";
+                                    response["rollback_failure"] = failure;
+                                    SetErrorIfMissing(context, "rollback_incomplete",
+                                        "The host could not roll back a temporary preview capture, so its changes may remain in the active document. "
+                                        + "Ask the user to undo them in Revit or close the document without saving.");
+                                }
                             }
                         }
                     }
